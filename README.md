@@ -20,7 +20,7 @@ Run each printed stage as its own execution, then pipe the JSON payload into `do
 | --- | --- |
 | `discover` | Read-only audit and project classification. |
 | `interview` | Ask only the decisions the repo and record cannot answer. |
-| `assess` | Classify every baseline capability, then propose fixes and ask what to apply. |
+| `assess` | Confirm or lower each capability's derived level, then propose fixes and ask what to apply. |
 | `apply` | Implement only the approved items and write the decisions record. |
 | `validate` | Run the approved checks and report what changed and what remains. |
 
@@ -42,8 +42,10 @@ The scripts must stay Python 3.9+ and standard-library-only; ruff is a developme
 
 ```text
 SKILL.md                 agent-facing entrypoint and rules
+VERSION                  skill version
 scripts/workflow.py      CLI: start, status, abandon, done
 scripts/workflowlib/     stages, CLI helpers, optional state storage
+scripts/workflowlib/registry.py  capability outcomes, evidence globs, and enforcing task names
 scripts/audit.py         read-only project scan (JSON)
 scripts/validate.py      read-only changed-file checks (JSON)
 references/              greenfield and brownfield rules
@@ -55,4 +57,4 @@ tests/                   unit and integration tests
 
 ## Status
 
-Local-only for now: no remote, CI, or dependency-update service is configured. `assets/ci.yml` and `assets/renovate.json` are ready to adopt once a remote exists. Project decisions are recorded in `.agents/foundation.json`.
+Version 0.0.1 (`VERSION`). Local-only for now: no remote, CI, or dependency-update service is configured. `assets/ci.yml` and `assets/renovate.json` are ready to adopt once a remote exists. Project decisions are recorded in `.agents/foundation.json`. Drift checking, external adapters and profiles are deferred with their reopen conditions in `docs/adr/0003-capability-registry-and-derived-levels.md`.

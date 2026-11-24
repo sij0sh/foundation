@@ -1,0 +1,55 @@
+"""Tests for the capability registry."""
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+AUDIT = ROOT / 'scripts' / 'audit.py'
+
+sys.path.insert(0, str(ROOT / 'scripts'))
+from workflowlib import registry  # noqa: E402
+
+
+class RegistryTests(unittest.TestCase):
+    def test_ids_are_kebab_case(self):
+        for cap in registry.REGISTRY:
+            self.assertRegex(cap, r'^[a-z][a-z0-9]*(-[a-z0-9]+)*$')
+
+    def test_fourteen_capabilities(self):
+        self.assertEqual(len(registry.REGISTRY), 14)
+
+    def test_every_entry_states_an_outcome_and_evidence(self):
+        for cap, entry in registry.REGISTRY.items():
+            with self.subTest(cap=cap):
+                self.assertEqual(set(entry), {'outcome', 'evidence', 'enforced_by'})
+                self.assertTrue(entry['outcome'].strip())
+                self.assertIsInstance(entry['evidence'], list)
+                if cap != 'logging-health':
+                    self.assertTrue(entry['evidence'], 'only an entry with no file signal may be empty')
+
+    def test_markers_sit_outside_the_ladder(self):
+        self.assertEqual(registry.LADDER, ('none', 'detected', 'configured', 'enforced'))
+        self.assertEqual(set(registry.LADDER) & set(registry.MARKERS), set())
+
+    def test_enforced_by_names_are_task_names(self):
+        task_names = set(registry.TASK_REQUIRED) | set(registry.TASK_REPORTED)
+        for cap, entry in registry.REGISTRY.items():
+            for name in entry['enforced_by'] or ():
+                self.assertIn(name, task_names, cap)
+
+    def test_audit_reports_exactly_the_registry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = subprocess.run([sys.executable, str(AUDIT), '--root', tmp], capture_output=True, text=True)
+        report = json.loads(out.stdout)
+        self.assertEqual(set(report['capabilities']), set(registry.REGISTRY))
+        for cap, claim in report['capabilities'].items():
+            with self.subTest(cap=cap):
+                self.assertIn(claim['level'], set(registry.LADDER) | set(registry.MARKERS))
+                self.assertEqual(claim['outcome'], registry.REGISTRY[cap]['outcome'])
+
+
+if __name__ == '__main__':
+    unittest.main()

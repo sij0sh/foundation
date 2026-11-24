@@ -7,7 +7,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'scripts'
 PACKAGE = SCRIPTS / 'workflowlib'
-LOCAL = {'cli', 'flow', 'steps', 'storage'}
+LOCAL = {'cli', 'flow', 'registry', 'steps', 'storage'}
 
 FALLBACK_STDLIB = {
     'argparse', 'contextlib', 'fnmatch', 'hashlib', 'json', 'os', 'pathlib',
@@ -25,10 +25,14 @@ def parse(path):
 
 
 def local_imports(path):
-    """Names imported from this package (relative or absolute `workflowlib`)."""
+    """Modules of this package that `path` imports (relative, or absolute `workflowlib`)."""
     found = set()
     for node in ast.walk(parse(path)):
-        if isinstance(node, ast.ImportFrom) and (node.level or (node.module or '').startswith('workflowlib')):
+        if not isinstance(node, ast.ImportFrom):
+            continue
+        if node.level and node.module:
+            found.add(node.module.split('.')[0])
+        elif node.level or (node.module or '').startswith('workflowlib'):
             found.update(alias.name for alias in node.names)
     return found
 
@@ -47,8 +51,11 @@ class ImportTests(unittest.TestCase):
     def test_flow_only_imports_steps_and_storage(self):
         self.assertEqual(local_imports(PACKAGE / 'flow.py'), {'steps', 'storage'})
 
+    def test_steps_imports_only_the_registry(self):
+        self.assertEqual(local_imports(PACKAGE / 'steps.py'), {'registry'})
+
     def test_other_modules_have_no_local_imports(self):
-        for name in ('cli', 'steps', 'storage'):
+        for name in ('cli', 'registry', 'storage'):
             self.assertEqual(local_imports(PACKAGE / f'{name}.py'), set(), name)
 
     def test_scripts_import_only_the_standard_library(self):

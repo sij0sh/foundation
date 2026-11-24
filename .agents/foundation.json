@@ -14,14 +14,18 @@
     "one-command-setup",
     "tests-lint",
     "architecture-doc",
+    "architecture-boundaries",
     "adrs",
     "secrets-excluded",
     "decisions-record"
   ],
-  "declined": [],
+  "declined": [
+    "external-adapters",
+    "profiles"
+  ],
   "deferred": [
     "ci-checks",
     "dependency-updates"
   ],
-  "updated": "2026-11-06"
+  "updated": "2026-11-24"
 }

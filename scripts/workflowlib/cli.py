@@ -1,4 +1,4 @@
-"""Command-line helpers. Shared verbatim by saaw and its workflow template; edit both copies together."""
+"""Command-line helpers. Copied into skills built from this template; edit both copies together."""
 import json
 import os
 import shlex

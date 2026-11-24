@@ -4,7 +4,8 @@ Goal: a clone runs `mise install`, `mise run setup`, `mise run dev`, `mise run t
 
 Day one (propose when the gap is missing):
 
-- `mise.toml`: pinned runtime versions (no `latest`), `[settings] lockfile = true`, tasks `setup`, `dev`, `test`, `lint`, `build`. Create an empty `mise.lock` so mise fills it, and commit it. Git-ignore `mise.local.toml`.
+- `mise.toml`: pinned runtime versions (no `latest`), `[settings] lockfile = true`, tasks `setup`, `dev`, `test`, `lint`, `build`. Create an empty `mise.lock` so mise fills it, and commit it. Git-ignore `mise.local.toml`. Each task runs a real command, never `echo`; `setup`, `test` and `lint` (plus `build` once artifacts exist) are the names a developer and CI both use.
+- Declare modules and allowed dependencies in the ecosystem's own tool (import-linter, dependency-cruiser, ArchUnit, JSON Schema, OpenAPI) and wire it into `check`; a diagram alone is documentation, not enforcement.
 - `compose.yaml` only when the app needs local services (Postgres, Redis).
 - CI workflow that installs via mise and runs the mise tasks on pull requests.
 - Migrations from the chosen framework's tool, only once a database is chosen.

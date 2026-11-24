@@ -11,12 +11,19 @@ From the project root, drive the run with `scripts/workflow.py` (`python3` on Li
 
 `interview` and `assess` talk to the user; run them in the main context.
 
-Scripts in this skill's `scripts/` take `--root <project root>`. `audit.py` and `validate.py` are read-only.
+Every command runs from the project root; `--root` points the run at another tree, and each stage check rejects a report whose root is not the run's. `scripts/audit.py` prints each capability's outcome, evidence and the level it currently reaches; `scripts/validate.py` checks changed files. Both only read and never execute project code.
 
-Pass each stage the user's request and the earlier stages' results.
+## What makes a run complete
+
+A run is complete when this question has no consequential unanswered part:
+
+> What failure could still occur in developing, deploying, operating or evolving this project, that its foundation does not address?
+
+Each stage is that question narrowed, and its prompt carries its own form.
 
 ## Rules for every stage
 
-- Outcomes over tools: recommend a tool only to close a baseline gap; the smallest stack that does it wins.
-- No file writes before the user approves specific items in `assess`.
-- Never run repository scripts, tasks, hooks, or installers you have not read; never provision paid infrastructure, deploy, touch production, rotate secrets, or destroy resources.
+- Evidence, not presence. The audit derives at most `configured` from a file or task and `enforced` from named wiring. You may set `n/a`, and only for items the user also approves; otherwise never a level above what the audit derives. A placeholder command or a check nobody runs establishes nothing.
+- Outcomes over tools. Recommend a tool only to close a gap, prefer what the project already uses, and give the smallest change that closes it.
+- The user decides. No file is written before the user approves specific items in `assess`; a declined item stays declined until the user reopens it.
+- Stay inside the sandbox. Never run repository scripts, tasks, hooks or installers you have not read; never provision paid infrastructure, deploy, touch production, rotate secrets or destroy resources. Release and deploy tasks are reported, never run.

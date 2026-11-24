@@ -35,13 +35,13 @@ def status(root, launcher):
     return show(_load(root)['phase'], launcher)
 
 
-def _step(state, payload):
+def _step(state, payload, root):
     payload = {} if payload is None else payload
     if not isinstance(payload, dict):
         raise ValueError('Payload must be a JSON object.')
     check = steps.CHECKS.get(state['phase'])
     if check:
-        check(state, payload)
+        check(state, payload, root)
     return steps.advance(state, payload)
 
 
@@ -49,13 +49,13 @@ def done(root, payload, launcher, stage=None):
     if steps.MODE == 'stateless':
         if stage not in steps.ORDER:
             raise ValueError(f'Stateless: pass `--stage S`, S one of {", ".join(steps.ORDER)}.')
-        nxt = _step({'phase': stage}, payload)
+        nxt = _step({'phase': stage}, payload, root)
         return steps.DONE_MSG if nxt is None else show(nxt, launcher)
     if stage:
         raise ValueError('Stateful: omit `--stage`; the script tracks the step.')
     with storage.lock(storage.base_dir(root)):
         state = _load(root)
-        nxt = _step(state, payload)
+        nxt = _step(state, payload, root)
         if nxt is None:
             _path(root).unlink()
             return steps.DONE_MSG
