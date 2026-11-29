@@ -26,6 +26,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split('?')[0]
         self.server.seen.append((path, dict(self.headers)))
+        self.server.requested.append(self.path)
         status, headers, body = self.server.routes.get(path, (404, {}, b'{"message": "Not Found"}'))
         self.send_response(status)
         for name, value in headers.items():
@@ -46,6 +47,7 @@ class FakeApi:
         self.httpd.daemon_threads = True
         self.httpd.routes = {}
         self.httpd.seen = []
+        self.httpd.requested = []
         self.thread = threading.Thread(target=self.httpd.serve_forever,
                                        kwargs={'poll_interval': 0.05}, daemon=True)
 
@@ -60,6 +62,11 @@ class FakeApi:
     @property
     def seen(self):
         return self.httpd.seen
+
+    @property
+    def requested(self):
+        """Every request target as sent, query string included."""
+        return self.httpd.requested
 
     def __enter__(self):
         self.thread.start()
@@ -298,6 +305,46 @@ class CiReadTests(unittest.TestCase):
         self.assertFalse(report['available'])
         self.assertEqual(report['reason'], 'no-run')
         self.assertTrue(report['gaps'][0].startswith('no run for ' + SHA), report['gaps'])
+
+    def test_abbreviated_commit_resolves_to_the_full_sha(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            init_repo(root, 'git@github.com:o/r.git')
+            full = head(root)
+            short = full[:7]
+            run = run_payload(sha=full)
+            jobs = jobs_payload(job(11, 'python-guardrails', 'success', step(1, 'ruff', 'success')))
+            with FakeApi() as api:
+                api.routes.update(api_routes(run, jobs))
+                result = run_at(root, api.url, '--commit', short)
+                requested = list(api.requested)
+
+        self.assertNotEqual(short, full)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        report = json.loads(result.stdout)
+        self.assertTrue(report['available'])
+        self.assertEqual(report['reason'], 'success')
+        self.assertEqual(report['commit'], full)
+        self.assertEqual(report['run']['id'], RUN_ID)
+        self.assertEqual(requested[0], '/repos/o/r/actions/runs?head_sha=%s&per_page=50' % full)
+
+    def test_unresolvable_commit_is_passed_through(self):
+        pushed = 'b' * 40
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            init_repo(root, 'git@github.com:o/r.git')
+            with FakeApi() as api:
+                api.routes.update({'/repos/o/r/actions/runs': reply({'workflow_runs': [run_payload()]})})
+                result = run_at(root, api.url, '--commit', pushed)
+                requested = list(api.requested)
+
+        self.assertEqual(result.returncode, 2, result.stdout)
+        report = json.loads(result.stdout)
+        self.assertFalse(report['available'])
+        self.assertEqual(report['reason'], 'no-run')
+        self.assertEqual(report['commit'], pushed)
+        self.assertEqual(requested, ['/repos/o/r/actions/runs?head_sha=%s&per_page=50' % pushed])
+        self.assertTrue(report['gaps'][0].startswith('no run for ' + pushed), report['gaps'])
 
     def test_no_wait_reports_an_incomplete_run(self):
         run = run_payload(status='in_progress', conclusion=None)

@@ -64,9 +64,17 @@ export ACTION_TOKEN=...    # fine-grained PAT: Actions read-only, Metadata read-
 - Fine-grained PAT on the target repository with `Actions: read-only` and `Metadata: read-only`, and
   nothing else: no Contents, no Workflows, no Checks write. Reads only, so a leaked token cannot
   change a run.
-- Resolution order is `ACTION_TOKEN`, then `GITHUB_TOKEN`, then `GH_TOKEN`. Set it in the harness
-  environment or in a git-ignored `.env` the harness loads; never in `mise.toml`, a workflow file, a
-  README, a commit or a test fixture.
+- The script reads the process environment only: first non-empty of `ACTION_TOKEN`, then
+  `GITHUB_TOKEN`, then `GH_TOKEN`. It must be in the environment of the process that runs the
+  read-back, set either way:
+  - a bare `ACTION_TOKEN=...` line, mode 600, in `~/.config/environment.d/ci-read.conf` - the
+    generator silently ignores any line that starts with `export` - which the user manager applies
+    at login, so log in again and restart the harness;
+  - a plain `export ACTION_TOKEN=...` in the shell that starts the harness.
+- The script does not read a `.env` file: one is honoured only when something injects it, e.g.
+  `[env] _.file = ".env"` in `mise.toml` for `mise run ci-read` - `mise` does not load `.env` on its
+  own, and that setting reaches only the processes it launches. Keep the value out of tracked
+  files: not `mise.toml`, a workflow file, a README, a commit or a test fixture.
 - The token is never printed, logged or stored, and every error body is scrubbed before printing. If
   it ever appears in a log or an issue, rotate it.
 - No token means no request at all: the script exits 2 with `reason: no-token` before any HTTP call.

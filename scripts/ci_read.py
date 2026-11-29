@@ -11,6 +11,9 @@ correction, gaps}. Exit 0 means a run for that exact commit completed with concl
 1 means such a run completed with any other conclusion; 2 means the result is undeterminable
 (no token, 401/403/404/422, rate limit, network error, no run, still running after --timeout).
 available is false on every exit-2 path, so it is never read as a pass.
+An abbreviated --commit is resolved to a full sha by local git before any request; when local git
+cannot resolve it (a sha never fetched here, or not a commit at all) the argument is used exactly as
+given, so nothing new can fail.
 
 Token: ACTION_TOKEN, else GITHUB_TOKEN, else GH_TOKEN. It is never printed, logged or stored, and
 is redacted from any error body that echoes it. Without a token no HTTP request is made.
@@ -46,6 +49,8 @@ MAX_ARCHIVE = 4 * 1024 * 1024
 MAX_UNZIPPED = 1024 * 1024
 MIN_POLL = 0.05
 MAX_REASONS = 8
+# A resolved commit is a full object id: 40 hex characters, or 64 in a sha256 repository.
+FULL_SHA = r'^[0-9a-f]{40}([0-9a-f]{24})?$'
 
 # Precedence order: routes that can never become an automatic code repair first, then the
 # capability-bound repairs, cheapest feedback first. The first rule with any signal wins.
@@ -177,6 +182,12 @@ def git(root, *args):
     except (OSError, subprocess.TimeoutExpired):
         return ''
     return out.stdout.strip() if out.returncode == 0 else ''
+
+
+def resolve_commit(root, commit):
+    """The full sha for an abbreviated commit-ish, or the argument unchanged when local git cannot."""
+    full = git(root, 'rev-parse', '--verify', '--quiet', '%s^{commit}' % commit)
+    return full if re.match(FULL_SHA, full) else commit
 
 
 def repo_from_url(url):
@@ -409,7 +420,9 @@ def main(argv=None):
     root = Path(args.root)
     report = envelope()
     report['repo'] = args.repo or repo_from_url(git(root, 'remote', 'get-url', 'origin'))
-    report['commit'] = args.commit or git(root, 'rev-parse', 'HEAD') or None
+    # A short or named --commit would match nothing in the runs list, so resolve it locally first.
+    commit = resolve_commit(root, args.commit) if args.commit else git(root, 'rev-parse', 'HEAD')
+    report['commit'] = commit or None
     report['workflow'] = args.workflow
     token = token_from_env()
     if not report['repo']:
