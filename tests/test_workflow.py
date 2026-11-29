@@ -14,7 +14,7 @@ WORKFLOW = ROOT / 'scripts' / 'workflow.py'
 AUDIT = ROOT / 'scripts' / 'audit.py'
 
 sys.path.insert(0, str(ROOT / 'scripts'))
-from workflowlib import steps  # noqa: E402
+from workflowlib import guard, steps  # noqa: E402
 
 DISCOVER = {'kind': 'brownfield', 'maturity': 'prototype', 'mode': 'plan'}
 INTERVIEW = {'questions_asked': 0, 'decisions': {}}
@@ -578,6 +578,70 @@ class WorkflowTests(unittest.TestCase):
 
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn('DONE:', result.stdout)
+
+    def test_unattended_run_needs_no_human_after_assess(self):
+        """discover to DONE: the only stages that talk to a person are interview and assess."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            init_repo(root)
+            (root / '.gitignore').write_text('.agents/artifacts/\n', encoding='utf-8')
+            write_record(root, accepted=['tests-lint'])
+            for args in (('add', '.'), ('commit', '-qm', 'record')):
+                subprocess.run(['git', *args], cwd=root, capture_output=True, check=True)
+
+            seen = []
+            for stage, payload in (('discover', DISCOVER), ('interview', INTERVIEW)):
+                result = run_workflow(root, 'done', '--stage', stage, payload=payload)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                seen.append([line for line in result.stdout.splitlines() if line.startswith('STEP')][0])
+            result = run_workflow(root, 'done', '--stage', 'assess', payload=assess_payload(root))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('STEP: APPLY', result.stdout)
+
+            result = run_workflow(root, 'done', '--stage', 'apply',
+                                  payload={'changed': ['.agents/foundation.json'], 'approved': ['tests-lint']})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('STEP: GUARD', result.stdout)
+
+            verdict = json.dumps({'status': 'pass', 'exit_code': 0, 'base_ref': 'main', 'stages': {},
+                                  'violations': [], 'mutation_summary': None})
+            with fake_gate("printf '%%s\\n' '%s'\nexit 0\n" % verdict):
+                code, result_verdict = guard.gate(root, git_out(root, 'rev-parse', 'HEAD~1'),
+                                                 git_out(root, 'rev-parse', 'HEAD'))
+                self.assertEqual(code, 0)
+                guard.report(root, dict(result_verdict, round=0, attempt_cap=3,
+                                        base=git_out(root, 'rev-parse', 'HEAD~1'),
+                                        head=git_out(root, 'rev-parse', 'HEAD'),
+                                        history=[], flags={}, gaps=[], reason=None))
+
+            payload = json.loads((root / guard.ARTIFACT).read_text(encoding='utf-8'))
+            payload.update(base=git_out(root, 'rev-parse', 'HEAD~1'), head=git_out(root, 'rev-parse', 'HEAD'),
+                           history=[], flags={}, gaps=[], reason=None)
+            result = run_workflow(root, 'done', '--stage', 'guard', payload=payload)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('STEP: VALIDATE', result.stdout)
+
+            result = run_workflow(root, 'done', '--stage', 'validate',
+                                  payload={'changed': [], 'passed': [], 'remaining': [], 'outcome': 'complete'})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('DONE:', result.stdout)
+            self.assertEqual(seen, ['STEP: INTERVIEW', 'STEP: ASSESS'])
+
+    def test_absent_gate_ends_blocked_not_green(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            guard_repo(root)
+            payload = guard_payload(root, status='blocked', reason='gate-unavailable', exit_code=None)
+
+            with mock.patch.dict(os.environ, {'PATH': '/usr/bin:/bin'}):
+                if shutil.which(guard.TOOL):
+                    self.skipTest('a gate is installed in /usr/bin or /bin; absence cannot be faked')
+                self.assertFalse(guard.available(root))
+                result = run_workflow(root, 'done', '--stage', 'guard', payload=payload)
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('DONE:', result.stdout)
+            self.assertNotIn('STEP: VALIDATE', result.stdout)
 
     def test_validate_rejects_complete_without_a_guard_artifact(self):
         with tempfile.TemporaryDirectory() as tmp:

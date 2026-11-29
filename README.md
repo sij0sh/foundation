@@ -70,4 +70,4 @@ tests/                   unit and integration tests
 
 ## Status
 
-Version 0.0.2 (`VERSION`). Local-only for now: no remote, CI, or dependency-update service is configured. `assets/ci.yml` and `assets/renovate.json` are ready to adopt once a remote exists. Project decisions are recorded in `.agents/foundation.json`. Drift checking, external adapters and profiles are deferred with their reopen conditions in `docs/adr/0003-capability-registry-and-derived-levels.md`.
+Version 0.1.0 (`VERSION`): the stage graph is `discover -> interview -> assess -> apply -> guard -> validate`, and the guardrail gate ships as an adapter. The gate itself is external: the skill probes it, renders its inputs and routes its verdict, and blocks instead of passing when it is absent. `assets/ci.yml`, `assets/guard/ci-guardrails.yml` and `assets/renovate.json` are templates this repo has not adopted. Project decisions are recorded in `.agents/foundation.json`. Drift checking, profiles and the remaining adapters are deferred with their reopen conditions in `docs/adr/0003-capability-registry-and-derived-levels.md` and `docs/adr/0004-guardrail-gate.md`.
