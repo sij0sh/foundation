@@ -7,11 +7,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'scripts'
 PACKAGE = SCRIPTS / 'workflowlib'
-LOCAL = {'cli', 'flow', 'registry', 'steps', 'storage'}
+LOCAL = {'cli', 'flow', 'guard', 'registry', 'steps', 'storage'}
 
 FALLBACK_STDLIB = {
-    'argparse', 'contextlib', 'fnmatch', 'hashlib', 'json', 'os', 'pathlib',
-    're', 'shlex', 'subprocess', 'sys', 'time',
+    'argparse', 'contextlib', 'fnmatch', 'hashlib', 'importlib', 'json', 'os', 'pathlib',
+    're', 'shlex', 'shutil', 'subprocess', 'sys', 'time',
 }
 STDLIB = set(getattr(sys, 'stdlib_module_names', ())) or FALLBACK_STDLIB
 
@@ -55,7 +55,7 @@ class ImportTests(unittest.TestCase):
         self.assertEqual(local_imports(PACKAGE / 'steps.py'), {'registry'})
 
     def test_other_modules_have_no_local_imports(self):
-        for name in ('cli', 'registry', 'storage'):
+        for name in ('cli', 'guard', 'registry', 'storage'):
             self.assertEqual(local_imports(PACKAGE / f'{name}.py'), set(), name)
 
     def test_scripts_import_only_the_standard_library(self):
