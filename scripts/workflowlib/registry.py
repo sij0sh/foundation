@@ -7,7 +7,7 @@ from files) and the task names that would enforce it (`None` where the audit can
 LADDER = ('none', 'detected', 'configured', 'enforced')
 MARKERS = ('unavailable', 'n/a')
 TASK_REQUIRED = ('setup', 'test', 'lint')      # plus 'build' when a packaging manifest exists
-TASK_REPORTED = ('dev', 'check', 'arch', 'verify', 'release', 'deploy', 'smoke')  # never 'missing'
+TASK_REPORTED = ('dev', 'check', 'guard', 'arch', 'verify', 'release', 'deploy', 'smoke')  # optional; never 'missing'
 # Task names whose real commands are the capability itself, not just its wiring.
 TASK_CAPS = {'one-command-setup': ('setup',), 'tests-lint': ('test', 'lint')}
 # A command wires architecture enforcement only when it names the declared tool or config.
@@ -46,6 +46,12 @@ REGISTRY = {
         'evidence': ['.github/workflows/*.y*ml', '.gitlab-ci.yml', '.circleci/config.yml', 'azure-pipelines.yml',
                      'Jenkinsfile', '.buildkite/*'],
         'enforced_by': None,
+    },
+    'guardrails': {
+        'outcome': 'Diff-scoped gate enforces invariants, tests and architecture on every change',
+        'evidence': ['.harness/invariants.yaml', 'flags.json', '.githooks/pre-push',
+                     '.github/workflows/ci-guardrails.yml'],
+        'enforced_by': ('guard', 'check'),
     },
     'dependency-updates': {
         'outcome': 'Automated dependency and tool update PRs',

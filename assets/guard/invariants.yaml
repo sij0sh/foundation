@@ -1,0 +1,45 @@
+# Copy to .harness/invariants.yaml. A row states a property that must keep holding; the gate
+# diffs one commit range and reports every row the change left unproven.
+#
+# Per row: id, status (active | deprecated | retired), severity (critical | standard),
+# enforcement (required | advisory), verification (unit | contract | property | e2e), statement,
+# rationale, code_paths (repo-relative globs the row protects, not the tests that prove it) and,
+# for a retired row, superseded_by.
+#
+# Ids are cited by plan items and by `@inv INV-...` tags in tests, so add new ids and never
+# renumber or reuse an old one: a renumbering leaves every reference pointing at a rule that no
+# longer exists.
+version: 1
+invariants:
+  # Advisory first: a required row with no tagged test is an error, not a pass, so a repo that
+  # starts here cannot be red on day one. Edit the statement, then the globs.
+  - id: INV-EXAMPLE-001
+    status: active
+    severity: standard
+    enforcement: advisory
+    verification: unit
+    statement: "One property that must never break, e.g. every write is idempotent."
+    rationale: "Why breaking it costs more than shipping late."
+    code_paths:
+      - "src/**"
+
+  # contract and e2e are reconciled against a tagged test outside the unit tier: put
+  # `@tier contract` beside the `@inv INV-CONTRACT-002` tag, or the row is reported untiered.
+  - id: INV-CONTRACT-002
+    status: active
+    severity: standard
+    enforcement: advisory
+    verification: contract
+    statement: "Every handler answers with the documented error shape."
+    code_paths:
+      - "src/**/handlers/**"
+
+  # Retiring is a rename, not a delete: keep the id and point it at its replacement, so a tag
+  # that still names it is reported instead of ignored.
+  - id: INV-RETIRED-003
+    status: retired
+    severity: standard
+    enforcement: advisory
+    verification: unit
+    statement: "Superseded ad-hoc error strings, replaced by INV-CONTRACT-002."
+    superseded_by: INV-CONTRACT-002

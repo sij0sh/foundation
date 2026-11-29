@@ -1,0 +1,14 @@
+{
+  "$comment": "One plan item, in the shape assess approves: capability is a registry id, invariants cite ids from .harness/invariants.yaml, check is an argv list run without a shell (or null), and files must stay inside the repo root - an escaping path is rejected, not resolved.",
+  "items": [
+    {
+      "id": "retry-coverage",
+      "capability": "tests-lint",
+      "outcome": "The retry helper stops after its budget, proven by a test that fails on the code it replaces.",
+      "files": ["src/<your-package>/retry.py", "tests/test_retry.py"],
+      "invariants": ["INV-EXAMPLE-001"],
+      "check": ["<your-gate>", "gate", "--base", "HEAD~1", "--head", "HEAD"],
+      "evidence": ["tests/test_retry.py"]
+    }
+  ]
+}

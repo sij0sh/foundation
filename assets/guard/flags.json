@@ -1,0 +1,10 @@
+{
+  "$comment": "Copy to flags.json at the repo root. A flag's name is its key; it needs an owner and either permanent:true with a justification, or an expires_at ISO date. An expired flag is never pruned automatically - it routes to prune_or_migrate, and its owner is who acts. The date below is a placeholder and is invalid on purpose, so a copied scaffold cannot pass unedited.",
+  "flags": {
+    "example-flag": {
+      "owner": "<your-team-or-handle>",
+      "expires_at": "YYYY-MM-DD",
+      "description": "What the flag turns on, in one line, and what removing it would mean."
+    }
+  }
+}

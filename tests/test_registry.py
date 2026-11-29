@@ -18,8 +18,21 @@ class RegistryTests(unittest.TestCase):
         for cap in registry.REGISTRY:
             self.assertRegex(cap, r'^[a-z][a-z0-9]*(-[a-z0-9]+)*$')
 
-    def test_fourteen_capabilities(self):
-        self.assertEqual(len(registry.REGISTRY), 14)
+    def test_fifteen_capabilities(self):
+        self.assertEqual(len(registry.REGISTRY), 15)
+
+    def test_guardrails_sits_right_after_ci_checks(self):
+        ids = list(registry.REGISTRY)
+        self.assertEqual(ids.index('guardrails'), ids.index('ci-checks') + 1)
+
+    def test_guardrails_is_enforced_by_guard_and_check(self):
+        self.assertEqual(registry.REGISTRY['guardrails']['enforced_by'], ('guard', 'check'))
+
+    def test_guard_is_reported_but_never_required(self):
+        self.assertIn('guard', registry.TASK_REPORTED)
+        self.assertNotIn('guard', registry.TASK_REQUIRED)
+        for names in registry.TASK_CAPS.values():
+            self.assertNotIn('guard', names)
 
     def test_every_entry_states_an_outcome_and_evidence(self):
         for cap, entry in registry.REGISTRY.items():
