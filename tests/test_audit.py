@@ -23,6 +23,16 @@ run = "echo 'run tests here'"
 run = "echo 'run linters here'"
 '''
 
+MISE_GUARD_SCAFFOLD = '''
+[tasks.guard]
+run = "<your-gate> gate --base \"${BASE:-origin/main}\" --head \"${HEAD:-HEAD}\""
+'''
+
+MISE_GUARD_WRITTEN = '''
+[tasks.guard]
+run = "guard-tool gate --base origin/main --head HEAD"
+'''
+
 MISE_REAL = '''[tasks.setup]
 run = "npm ci"
 
@@ -60,6 +70,12 @@ lint:
 
 def git(root, *args):
     return subprocess.run(['git', *args], cwd=root, capture_output=True, text=True, check=True)
+
+
+def write_guard_scaffold(root):
+    """The two evidence files a repo gets from the skill's guard templates."""
+    write(root, '.harness/invariants.yaml', (ROOT / 'assets/guard/invariants.yaml').read_text(encoding='utf-8'))
+    write(root, 'flags.json', (ROOT / 'assets/guard/flags.json').read_text(encoding='utf-8'))
 
 
 def write(root, name, text):
@@ -130,6 +146,30 @@ class AuditTests(unittest.TestCase):
             self.assertEqual(report['capabilities']['one-command-setup']['level'], 'detected')
             self.assertEqual(report['capabilities']['tests-lint']['level'], 'detected')
             self.assertIn('placeholder', report['capabilities']['one-command-setup']['note'])
+
+    def test_an_unresolved_placeholder_task_does_not_read_enforced(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root, 'mise.toml', MISE_REAL + MISE_GUARD_SCAFFOLD)
+            write_guard_scaffold(root)
+
+            report = audit(root)
+
+            found = {task['name']: task for task in tasks_by_runner(report)['mise']['found']}
+            self.assertTrue(found['guard']['placeholder'])
+            self.assertEqual(report['capabilities']['guardrails']['level'], 'configured')
+
+    def test_a_written_guard_task_reads_enforced(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root, 'mise.toml', MISE_REAL + MISE_GUARD_WRITTEN)
+            write_guard_scaffold(root)
+
+            report = audit(root)
+
+            found = {task['name']: task for task in tasks_by_runner(report)['mise']['found']}
+            self.assertFalse(found['guard']['placeholder'])
+            self.assertEqual(report['capabilities']['guardrails']['level'], 'enforced')
 
     def test_real_commands_are_configured_and_wired(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -77,7 +77,8 @@ The verdict is written once per round to `.agents/artifacts/guard/gate.json`, to
 it routes to (`accept`, `repair`, `escalate`, `blocked`). The decision is recomputed from the verdict every
 round and is never read back as evidence: a later round that skips the gate cannot inherit an earlier
 accept. `validate` needs an `accept` for `outcome: complete`; an absent artifact is not evidenced, and a
-`failed` outcome needs none.
+`failed` outcome needs none. Keep `.agents/artifacts/` ignored in the repo's `.gitignore`, or the
+artifact dirties the tree and the next round blocks on `dirty-tree`.
 
 ## Degradation
 

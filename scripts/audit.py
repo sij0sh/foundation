@@ -29,8 +29,9 @@ MANIFESTS = {
 PACKAGING = ('package.json', 'pyproject.toml', 'go.mod', 'Cargo.toml', 'pom.xml')
 LIMIT = 10
 ENV_OK = ('.env.example', '.env.sample', '.env.template', '.envrc')
-# A command that proves nothing: a shell no-op, or text that admits it is not written yet.
-PLACEHOLDER = re.compile(r'^\s*(?::|true\b|echo\b)|TODO|placeholder|\bhere\b', re.IGNORECASE)
+# A command that proves nothing: a shell no-op, text that admits it is not written yet, or an unresolved
+# `<placeholder>` the operator has to fill in. A scaffold line is not evidence until someone edits it.
+PLACEHOLDER = re.compile(r'^\s*(?::|true\b|echo\b)|TODO|placeholder|\bhere\b|<[^<>\s][^<>]*>', re.IGNORECASE)
 RECIPE = re.compile(r'^[A-Za-z_][A-Za-z0-9_-]*$')
 
 

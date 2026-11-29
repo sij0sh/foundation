@@ -67,9 +67,9 @@ export ACTION_TOKEN=...    # fine-grained PAT: Actions read-only, Metadata read-
 - The script reads the process environment only: first non-empty of `ACTION_TOKEN`, then
   `GITHUB_TOKEN`, then `GH_TOKEN`. It must be in the environment of the process that runs the
   read-back, set either way:
-  - a bare `ACTION_TOKEN=...` line, mode 600, in `~/.config/environment.d/ci-read.conf` - the
-    generator silently ignores any line that starts with `export` - which the user manager applies
-    at login, so log in again and restart the harness;
+  - a bare `ACTION_TOKEN=...` line, mode 600, in your platform's login-environment mechanism (for
+    systemd, an `environment.d` drop-in, whose generator ignores any line starting with `export`) -
+    applied at login, so log in again and restart the harness;
   - a plain `export ACTION_TOKEN=...` in the shell that starts the harness.
 - The script does not read a `.env` file: one is honoured only when something injects it, e.g.
   `[env] _.file = ".env"` in `mise.toml` for `mise run ci-read` - `mise` does not load `.env` on its

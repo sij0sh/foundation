@@ -371,6 +371,31 @@ class GuardTests(unittest.TestCase):
         status = subprocess.run(['git', 'status', '--porcelain'], cwd=self.root, capture_output=True, text=True)
         self.assertEqual(status.stdout.strip(), '')
 
+    def test_no_shipped_file_names_a_machine_a_repo_or_a_pin(self):
+        """The skill is copied into other repos: nothing it ships may encode where or what it came from."""
+        import re
+        hosts = ('api.github.com', 'docs.renovatebot.com')  # public contracts, not an operator's host
+        semver = re.compile(r'\b\d+\.\d+\.\d+\b')
+        shipped = [ROOT / 'SKILL.md', *sorted((ROOT / 'scripts').glob('*.py')),
+                   *sorted((ROOT / 'scripts' / 'workflowlib').glob('*.py')),
+                   *sorted((ROOT / 'references').glob('*.md')),
+                   *sorted((ROOT / 'assets').rglob('*'))]
+        for path in shipped:
+            if path.is_dir() or path.suffix not in ('.py', '.md', '.toml', '.json', '.yml', '.yaml'):
+                continue
+            text = path.read_text(encoding='utf-8')
+            with self.subTest(path=path.name):
+                for pattern in (r'/home/', r'/Users/', r'~/\.'):
+                    self.assertNotRegex(text, pattern)
+                # The scp form with a real host is an operator's repo; `git@host:owner/name` is a shape.
+                self.assertNotRegex(text, r'git@[\w.-]+\.[a-z]{2,}:')
+                # Only a dotted host is a real one; `https://host/owner/name` is a shape.
+                for found in re.findall(r'https?://([\w.-]*\.[\w.-]+)', text):
+                    self.assertIn(found, hosts, '%s names a host' % path.name)
+                for line in text.splitlines():
+                    if guard.TOOL in line:
+                        self.assertIsNone(semver.search(line), '%s pins a gate version' % path.name)
+
     def test_check_flags_argv_is_a_list_of_strings(self):
         argv = guard.check_flags_argv('flags.json')
 

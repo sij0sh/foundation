@@ -20,3 +20,9 @@ run = "echo 'run linters here'"
 
 [tasks.build]
 run = "echo 'build here'"
+
+# The guardrail gate. Fill in <your-gate> and keep the rest: BASE and HEAD let a local run and CI pass
+# the same range, and an unresolved placeholder here is not evidence, so this task does not make a repo
+# look enforced before the binary exists.
+[tasks.guard]
+run = "<your-gate> gate --base \"${BASE:-origin/main}\" --head \"${HEAD:-HEAD}\""

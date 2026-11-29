@@ -1,0 +1,51 @@
+# The guardrail gate in CI, as the workflow itself (not as a required check the skill can install for you).
+# Copy it to .github/workflows/ci-guardrails.yml and fill in the two <placeholders>.
+name: guardrails
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0          # the gate diffs commits, so the whole range has to be present
+      - name: Resolve the range
+        id: range
+        run: |
+          # A pull request diffs against its base commit; a push diffs against the pushed-from commit.
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            base="${{ github.event.pull_request.base.sha }}"
+          else
+            base="${{ github.event.before }}"
+          fi
+          case "$base" in
+            ""|0000000000000000000000000000000000000000) base="$(git rev-parse HEAD~1)" ;;
+          esac
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          echo "head=${{ github.sha }}" >> "$GITHUB_OUTPUT"
+      - name: Read the pin from the repo record
+        id: pin
+        run: |
+          # The pin is repo data: this workflow never restates a version. No pin means no gate run.
+          pin="$(python3 -c 'import json,sys; print(json.load(open(".agents/foundation.json")).get("guard",{}).get("pin") or "")')"
+          [ -n "$pin" ] || { echo "::error::.agents/foundation.json declares no guard.pin"; exit 1; }
+          echo "version=$pin" >> "$GITHUB_OUTPUT"
+      - name: Install the gate at the pinned version
+        env:
+          # Only for a source that needs one; leave it unset for a public index. Never echo it.
+          GATE_TOKEN: ${{ secrets.<your-token> }}
+        run: |
+          # Replace <your-install-command> with the route this repo uses: a package index, an audited
+          # wheel, or nothing when the runner image already ships the binary.
+          <your-install-command> "${{ steps.pin.outputs.version }}"
+          command -v <your-gate> >/dev/null || { echo "::error::<your-gate> is not on PATH after install"; exit 1; }
+      - name: Run the gate
+        env:
+          BASE: ${{ steps.range.outputs.base }}
+          HEAD: ${{ steps.range.outputs.head }}
+        run: mise run guard
