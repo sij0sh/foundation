@@ -9,7 +9,7 @@ The stage ships in foundation 0.1.0 and is not in `ORDER` yet, so `scripts/workf
 ## When it runs
 
 - Between `apply` and `validate`, over `base..head` - commits only, never the working tree.
-- `base` is the commit recorded at `discover` and never moves; a repair only adds commits.
+- `base` is the commit observed at `discover` and never moves; a repair only adds commits. It reaches the record only when `apply` writes it, so discovery stays read-only.
 - `guard` never edits, stages, commits or pushes. `apply` is the only committer: `git add --` and
   `git commit -m`, never `--amend`, `-a`, `--no-verify` or a push.
 
