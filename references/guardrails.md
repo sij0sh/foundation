@@ -65,6 +65,20 @@ The stage check computes these itself and never trusts the payload:
 Neither is a skip: a dirty tree lets the commit-diffing stages pass vacuously while the worktree stage
 sees the edit, and an empty range has nothing to compare. A claimed `pass` exits 1.
 
+## Inputs and the artifact
+
+Two files are rendered from the approved plan, both plain text because the skill ships no YAML library:
+`.harness/invariants.yaml` (one advisory row per invariant a plan item names; a row already in the file is
+kept exactly as written) and the task manifest the gate reads (`type: feature` and
+`allow_test_edit: false` unless every file of the item is a test path, so a repair cannot edit the suite
+that caught it). Nothing renders `required`.
+
+The verdict is written once per round to `.agents/artifacts/guard/gate.json`, together with the `decision`
+it routes to (`accept`, `repair`, `escalate`, `blocked`). The decision is recomputed from the verdict every
+round and is never read back as evidence: a later round that skips the gate cannot inherit an earlier
+accept. `validate` needs an `accept` for `outcome: complete`; an absent artifact is not evidenced, and a
+`failed` outcome needs none.
+
 ## Degradation
 
 | state | `available` | `version` | `match` | run |

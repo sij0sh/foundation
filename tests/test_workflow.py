@@ -56,6 +56,52 @@ def init_repo(root):
     subprocess.run(['git', 'commit', '-qm', 'seed'], cwd=root, capture_output=True, check=True)
 
 
+def commit_flags(root, meta):
+    """Commit one flags registry, so the range the guard stage reads is a real second commit."""
+    path = Path(root) / 'flags.json'
+    path.write_text(json.dumps({'flags': {'checkout': meta}}), encoding='utf-8')
+    for args in (('add', 'flags.json'), ('commit', '-qm', 'flags')):
+        subprocess.run(['git', *args], cwd=root, capture_output=True, check=True)
+    return path
+
+
+def accept_artifact(root, **changes):
+    """The guard artifact an accepted range leaves behind, as the report writer would."""
+    path = Path(root) / '.agents' / 'artifacts' / 'guard' / 'gate.json'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    body = {'schema': 'foundation.guard/1', 'status': 'pass', 'exit_code': 0, 'decision': 'accept',
+            'violations': [], 'gaps': [], 'round': 0}
+    body.update(changes)
+    path.write_text(json.dumps(body), encoding='utf-8')
+    return path
+
+
+def fake_gate(body='exit 0\n', name='ci-guard'):
+    """Put one fake gate binary on PATH for the duration of a `with` block."""
+    directory = tempfile.TemporaryDirectory()
+    bin_path = Path(directory.name)
+    path = bin_path / name
+    path.write_text('#!/bin/sh\n' + body, encoding='utf-8')
+    path.chmod(0o755)
+    previous = os.environ.get('PATH')
+    # Prepend, never replace: the run under test still needs git, which lives on the real PATH.
+    os.environ['PATH'] = str(bin_path) + (os.pathsep + previous if previous else '')
+
+    class _Restore:
+        def __enter__(self):
+            return path
+
+        def __exit__(self, *exc):
+            if previous is None:
+                os.environ.pop('PATH', None)
+            else:
+                os.environ['PATH'] = previous
+            directory.cleanup()
+            return False
+
+    return _Restore()
+
+
 def git_out(root, *args):
     """One git command's stripped stdout, for a fixture that has to name real commits."""
     out = subprocess.run(['git', *args], cwd=root, capture_output=True, text=True, check=True)
@@ -512,6 +558,7 @@ class WorkflowTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             init_repo(root)
+            accept_artifact(root)
             (root / 'bad.json').write_text('{', encoding='utf-8')
             payload = {'changed': ['bad.json'], 'passed': [], 'remaining': [], 'outcome': 'complete'}
 
@@ -519,7 +566,6 @@ class WorkflowTests(unittest.TestCase):
 
             self.assertEqual(result.returncode, 1)
             self.assertIn('must be `failed`', result.stderr)
-
     def test_validate_accepts_a_reported_failure(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -532,6 +578,92 @@ class WorkflowTests(unittest.TestCase):
 
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn('DONE:', result.stdout)
+
+    def test_validate_rejects_complete_without_a_guard_artifact(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            init_repo(root)
+            payload = {'changed': [], 'passed': [], 'remaining': [], 'outcome': 'complete'}
+
+            result = run_workflow(root, 'done', '--stage', 'validate', payload=payload)
+
+            self.assertEqual(result.returncode, 1)
+            self.assertIn('gate.json` is missing', result.stderr)
+
+    def test_validate_rejects_complete_with_a_blocked_artifact(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            init_repo(root)
+            accept_artifact(root, status='blocked', decision='blocked', exit_code=None)
+            payload = {'changed': [], 'passed': [], 'remaining': [], 'outcome': 'complete'}
+
+            result = run_workflow(root, 'done', '--stage', 'validate', payload=payload)
+
+            self.assertEqual(result.returncode, 1)
+            self.assertIn('is not an accept', result.stderr)
+
+    def test_validate_accepts_complete_after_an_accepted_range(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            init_repo(root)
+            accept_artifact(root)
+            payload = {'changed': [], 'passed': [], 'remaining': [], 'outcome': 'complete'}
+
+            result = run_workflow(root, 'done', '--stage', 'validate', payload=payload)
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('DONE:', result.stdout)
+
+    def test_validate_accepts_a_failure_without_an_artifact(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            init_repo(root)
+            payload = {'changed': [], 'passed': [], 'remaining': [], 'outcome': 'failed'}
+
+            result = run_workflow(root, 'done', '--stage', 'validate', payload=payload)
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_guard_requires_blocked_when_the_flags_registry_expired(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            init_repo(root)
+            commit_flags(root, {'expires_at': '2020-01-01', 'owner': 'ops'})
+
+            with fake_gate('exit 1\n'):
+                result = run_workflow(root, 'done', '--stage', 'guard', payload=guard_payload(root))
+
+            self.assertEqual(result.returncode, 1)
+            self.assertIn('flags-expired', result.stderr)
+
+    def test_guard_accepts_a_blocked_verdict_when_flags_expired(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            init_repo(root)
+            commit_flags(root, {'expires_at': '2020-01-01', 'owner': 'ops'})
+            payload = guard_payload(root, status='blocked', reason='flags-expired', exit_code=None)
+
+            with fake_gate('exit 1\n'):
+                result = run_workflow(root, 'done', '--stage', 'guard', payload=payload)
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('DONE:', result.stdout)
+
+    def test_guard_blocks_on_a_malformed_flags_registry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            init_repo(root)
+            commit_flags(root, {'expires_at': 'not-a-date', 'owner': 'ops'})
+            payload = guard_payload(root, status='blocked', reason='flags-invalid', exit_code=None)
+
+            with fake_gate('exit 2\n'):
+                result = run_workflow(root, 'done', '--stage', 'guard', payload=payload)
+                stale = run_workflow(root, 'done', '--stage', 'guard', payload=guard_payload(root))
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('DONE:', result.stdout)
+            self.assertEqual(stale.returncode, 1)
+            self.assertIn('flags-invalid', stale.stderr)
 
     def test_validate_requires_an_outcome(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -51,8 +51,8 @@ class ImportTests(unittest.TestCase):
     def test_flow_only_imports_steps_and_storage(self):
         self.assertEqual(local_imports(PACKAGE / 'flow.py'), {'steps', 'storage'})
 
-    def test_steps_imports_only_the_registry(self):
-        self.assertEqual(local_imports(PACKAGE / 'steps.py'), {'registry'})
+    def test_steps_imports_only_the_registry_and_the_gate(self):
+        self.assertEqual(local_imports(PACKAGE / 'steps.py'), {'guard', 'registry'})
 
     def test_other_modules_have_no_local_imports(self):
         for name in ('cli', 'guard', 'registry', 'storage'):

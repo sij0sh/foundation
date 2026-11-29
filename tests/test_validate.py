@@ -30,6 +30,34 @@ def run_validate(root):
     )
 
 
+def plan_record(root, invariants):
+    """A decisions record whose approved plan claims these invariants."""
+    path = root / '.agents' / 'foundation.json'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({'plan': {'items': [
+        {'id': 'item', 'capability': 'tests', 'outcome': 'One behaviour.', 'files': ['src/a.py'],
+         'invariants': list(invariants), 'check': None, 'evidence': []}]}}), encoding='utf-8')
+    return path
+
+
+def ledger(root, invariants):
+    """A hand-written ledger, one advisory row per id."""
+    path = root / '.harness' / 'invariants.yaml'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    rows = ['version: 1', 'invariants:']
+    for one in invariants:
+        rows.extend(['  - id: "%s"' % one, '    status: active', '    enforcement: advisory'])
+    path.write_text('\n'.join(rows) + '\n', encoding='utf-8')
+    return path
+
+
+def artifact(root, **body):
+    path = root / '.agents' / 'artifacts' / 'guard' / 'gate.json'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(body), encoding='utf-8')
+    return path
+
+
 class ValidateTests(unittest.TestCase):
     def test_clean_repo_passes(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -103,6 +131,76 @@ class ValidateTests(unittest.TestCase):
 
             self.assertEqual(result.returncode, 1)
             self.assertIn('bad.toml', json.loads(result.stdout)['failed'])
+
+
+    def test_a_plan_invariant_missing_from_the_ledger_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            init_repo(root)
+            plan_record(root, ['INV-ONE', 'INV-TWO'])
+            ledger(root, ['INV-ONE'])
+
+            result = run_validate(root)
+
+            self.assertEqual(result.returncode, 1)
+            self.assertIn('plan invariants are in the ledger', json.loads(result.stdout)['failed'])
+
+    def test_a_plan_invariant_in_the_ledger_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            init_repo(root)
+            plan_record(root, ['INV-ONE'])
+            ledger(root, ['INV-ONE'])
+
+            result = run_validate(root)
+
+            data = json.loads(result.stdout)
+            self.assertNotIn('plan invariants are in the ledger', data['failed'])
+
+    def test_without_a_plan_or_ledger_the_check_is_skipped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            init_repo(root)
+
+            result = run_validate(root)
+
+            checks = {one['name']: one for one in json.loads(result.stdout)['checks']}
+            self.assertEqual(checks['plan invariants are in the ledger']['status'], 'skipped')
+            self.assertEqual(checks['guard artifact is consistent']['status'], 'skipped')
+
+    def test_an_accepting_artifact_that_records_violations_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            init_repo(root)
+            artifact(root, decision='accept', exit_code=0, violations=[{'rule_id': 'R'}])
+
+            result = run_validate(root)
+
+            self.assertEqual(result.returncode, 1)
+            self.assertIn('guard artifact is consistent', json.loads(result.stdout)['failed'])
+
+    def test_a_consistent_artifact_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            init_repo(root)
+            artifact(root, decision='accept', exit_code=0, violations=[])
+
+            result = run_validate(root)
+
+            checks = {one['name']: one for one in json.loads(result.stdout)['checks']}
+            self.assertEqual(checks['guard artifact is consistent']['status'], 'pass')
+
+    def test_unreadable_artifact_json_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            init_repo(root)
+            path = artifact(root, decision='accept', exit_code=0, violations=[])
+            path.write_text('{', encoding='utf-8')
+
+            result = run_validate(root)
+
+            self.assertEqual(result.returncode, 1)
+            self.assertIn('guard artifact is consistent', json.loads(result.stdout)['failed'])
 
 
 if __name__ == '__main__':

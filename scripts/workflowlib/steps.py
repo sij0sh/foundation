@@ -9,6 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from . import guard
 from .registry import LADDER, MARKERS, REGISTRY
 
 MODE = 'stateless'
@@ -388,16 +389,15 @@ def check_apply(state, payload, root):
 GUARD_STATUSES = ('pass', 'fail', 'unavailable', 'error', 'blocked')
 GUARD_EXIT_CODES = (0, 2, 3, None)
 GUARD_ROUTES = ('reject_to_worker', 'prune_or_migrate', 'escalate_tampering', 'review_mutants')
-# Routes that end the run however many rounds are left: a decision the user owns, or a repair that must
-# not disarm the check that caught the failure.
-ESCALATE_ROUTES = ('prune_or_migrate', 'review_mutants')
 # The two blockers `guard` computes itself: a dirty range may claim nothing else, and a verified clean
 # range may not claim either of them.
 BLOCKED_BY = ('dirty-tree', 'no-commit')
 # Guard edges: an accepted range moves on, one repairable violation buys a repair round, and every other
-# verdict ends the run.
+# verdict ends the run. `guard.decision` owns that reading so the stage and the artifact cannot disagree.
 GUARD_EDGES = {'accept': 'validate', 'repair': 'apply'}
 GUARD_CAP = 3
+# The gate's flags check names its own failure by exit code; each maps to the reason a blocked verdict owes.
+FLAGS_REASONS = {1: 'flags-expired', 2: 'flags-invalid'}
 GIT_STATUS = ['git', 'status', '--porcelain']
 GIT_HEAD = ['git', 'rev-parse', 'HEAD']
 GIT_TIMEOUT = 10
@@ -427,14 +427,20 @@ def _blocked_by(root, payload, head):
 
 def _guard_edge(payload):
     """The guard stage's edge, read from the verdict: accept, one repair round, or end the run."""
-    routes = {one['route'] for one in payload.get('violations') or []}
+    route = guard.decision(payload)
     rounds = payload.get('round')
     cap = payload.get('attempt_cap', GUARD_CAP)
-    if 'escalate_tampering' in routes or routes.intersection(ESCALATE_ROUTES):
+    if route == 'repair' and isinstance(rounds, int) and rounds < cap:
+        return GUARD_EDGES['repair']
+    return GUARD_EDGES['accept'] if route == 'accept' else None
+
+
+def _flags(root):
+    """The gate's flags verdict for this tree: None when the repo keeps no registry."""
+    if not (Path(root) / guard.FLAGS).is_file():
         return None
-    if 'reject_to_worker' in routes:
-        return GUARD_EDGES['repair'] if isinstance(rounds, int) and rounds < cap else None
-    return GUARD_EDGES['accept'] if payload.get('status') == 'pass' else None
+    code, _ = guard.check_flags(root, guard.FLAGS)
+    return code
 
 
 def _verdict(payload):
@@ -514,6 +520,12 @@ def check_guard(state, payload, root):
         raise ValueError('`base` and `head` must differ: an empty range proves nothing.')
     if given.lower() != head.lower():
         raise ValueError(f'`head` must equal `HEAD` ({head}), not {given}.')
+    reason = FLAGS_REASONS.get(_flags(root))
+    if reason:
+        if payload.get('status') != 'blocked' or payload.get('reason') != reason:
+            raise ValueError(f'`status` must be `blocked` with `reason` `{reason}`: the flags registry fails '
+                             'the gate\'s own check, so this range cannot pass.')
+        return None
     _verdict(payload)
     return _guard_edge(payload)
 
@@ -525,10 +537,28 @@ def check_validate(state, payload, root):
     outcome = payload.get('outcome')
     if outcome not in ('complete', 'failed'):
         raise ValueError('`outcome` must be `complete` or `failed`.')
+    if outcome == 'complete':
+        _accepted(root)
     _, result = _run('validate.py', root)
     failed = result.get('failed') or []
     if failed and outcome == 'complete':
         raise ValueError(f'validate.py reports failures ({", ".join(failed)}); `outcome` must be `failed`.')
+
+
+def _accepted(root):
+    """Complete needs the guard verdict for this range, and only an accept counts as evidence."""
+    path = Path(root) / guard.ARTIFACT
+    try:
+        artifact = json.loads(path.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        raise ValueError(f'`{guard.ARTIFACT}` is missing: `complete` needs the guard verdict for this range.')
+    except (OSError, ValueError):
+        raise ValueError(f'`{guard.ARTIFACT}` is unreadable: write it from the guard stage\'s verdict.')
+    if not isinstance(artifact, dict):
+        raise ValueError(f'`{guard.ARTIFACT}` must hold one verdict object.')
+    if artifact.get('decision') != 'accept' or artifact.get('exit_code') not in (0, None) or artifact.get('violations'):
+        raise ValueError(f'`{guard.ARTIFACT}` is not an accept: `complete` needs a range the gate passed '
+                         '(no violations, exit 0, decision accept).')
 
 
 CHECKS = {'discover': check_discover, 'interview': check_interview, 'assess': check_assess,

@@ -1,7 +1,8 @@
-"""Tests for the inert gate probe: a fake binary on a temporary PATH, never a real gate."""
+"""Tests for the gate adapter: fake binaries on a temporary PATH, plus one opt-in round trip."""
 import importlib.metadata
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -207,6 +208,169 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(guard.gate_argv('abc', 'def', path='/opt/<your-gate>'),
                          ['/opt/<your-gate>', 'gate', '--base', 'abc', '--head', 'def'])
 
+    def test_render_invariants_renders_an_advisory_ledger(self):
+        plan = [{'id': 'retry-coverage', 'files': ['src/retry.py'], 'invariants': ['INV-RETRY-001'],
+                 'outcome': 'A retry never re-sends a delivered message.'}]
+
+        text = guard.render_invariants(plan)
+
+        self.assertEqual(text, '\n'.join([
+            'version: 1',
+            'invariants:',
+            '  - id: "INV-RETRY-001"',
+            '    status: proposed',
+            '    severity: standard',
+            '    enforcement: advisory',
+            '    verification: unit',
+            '    statement: "A retry never re-sends a delivered message."',
+            '    rationale: "Derived from approved plan item retry-coverage."',
+            '    code_paths: ["src/retry.py"]',
+        ]) + '\n')
+        self.assertNotIn('required', text)
+
+    def test_render_invariants_is_deterministic(self):
+        plan = [{'id': 'b', 'files': ['b.py'], 'invariants': ['INV-B', 'INV-A'], 'outcome': 'B'},
+                {'id': 'a', 'files': [], 'invariants': ['INV-C', 'INV-A'], 'outcome': 'A'}]
+
+        first, second = guard.render_invariants(plan), guard.render_invariants(plan)
+
+        self.assertEqual(first, second)
+        self.assertEqual(first.count('INV-A'), 1)
+        self.assertEqual([line.split('"')[1] for line in first.splitlines() if line.startswith('  - id:')],
+                         ['INV-A', 'INV-B', 'INV-C'])
+
+    def test_render_invariants_keeps_an_existing_row_verbatim(self):
+        current = '\n'.join(['version: 1', 'invariants:',
+                             '  - id: "INV-KEPT"', '    status: active', '    enforcement: required',
+                             '    statement: "Hand written."']) + '\n'
+        plan = [{'id': 'new', 'files': ['src/x.py'], 'invariants': ['INV-KEPT', 'INV-NEW'], 'outcome': 'X'}]
+
+        text = guard.render_invariants(plan, current=current)
+
+        self.assertTrue(text.startswith(current.rstrip('\n')))
+        self.assertEqual(text.count('INV-KEPT'), 1)
+        self.assertIn('- id: "INV-NEW"', text)
+        self.assertIn('status: active', text)
+
+    def test_render_invariants_appends_nothing_twice(self):
+        plan = [{'id': 'one', 'files': [], 'invariants': ['INV-ONE'], 'outcome': 'One'}]
+        once = guard.render_invariants(plan)
+
+        self.assertEqual(guard.render_invariants(plan, current=once), once)
+
+    def test_render_invariants_refuses_a_ledger_that_ends_outside_the_list(self):
+        current = 'invariants:\n  - id: "INV-A"\n    status: active\nexpiry_defaults: 30\n'
+
+        with self.assertRaises(ValueError):
+            guard.render_invariants([{'id': 'x', 'files': [], 'invariants': ['INV-B'], 'outcome': 'B'}],
+                                    current=current)
+
+    def test_render_invariants_quotes_text_the_gate_parser_would_split(self):
+        plan = [{'id': 'q', 'files': ['a.py'], 'invariants': ['INV-Q'],
+                 'outcome': 'Never say "done" # because the dash # is a comment'}]
+
+        text = guard.render_invariants(plan)
+
+        statement = [line for line in text.splitlines() if line.strip().startswith('statement:')][0]
+        self.assertTrue(statement.strip().split(' ', 1)[1].startswith(('"', "'")))
+        self.assertEqual(statement.count('"') % 2, 0)
+
+    def test_render_task_manifest_is_strict_by_default(self):
+        manifest = guard.render_task_manifest(
+            {'files': ['src/retry.py', 'tests/test_retry.py'], 'check': ['python', '-m', 'unittest']})
+
+        self.assertEqual(manifest['type'], 'feature')
+        self.assertFalse(manifest['allow_test_edit'])
+        self.assertEqual(manifest['test_command'], 'python -m unittest')
+        self.assertEqual(manifest['protected_globs'], list(guard.SUITE_GLOBS))
+        self.assertEqual(manifest['runner_config_globs'], list(guard.RUNNER_GLOBS))
+
+    def test_render_task_manifest_allows_a_test_only_item(self):
+        manifest = guard.render_task_manifest({'files': ['tests/test_retry.py'], 'check': None})
+
+        self.assertTrue(manifest['allow_test_edit'])
+        self.assertIsNone(manifest['test_command'])
+
+    def test_gate_reads_a_verdict_and_an_echoed_failure(self):
+        verdict = json.dumps({'status': 'pass', 'exit_code': 0, 'violations': []})
+        self.fake("printf '%%s\\n' '%s'\nexit 0\n" % verdict)
+
+        self.assertEqual(guard.gate(self.root, 'abc', 'def'), (0, json.loads(verdict)))
+
+    def test_gate_keeps_a_nonzero_verdict(self):
+        verdict = json.dumps({'status': 'fail', 'exit_code': 3,
+                              'violations': [{'rule_id': 'R', 'route': 'reject_to_worker', 'file': 'a.py'}]})
+        self.fake("printf '%%s\\n' '%s'\nexit 3\n" % verdict)
+
+        code, result = guard.gate(self.root, 'abc', 'def')
+
+        self.assertEqual(code, 3)
+        self.assertEqual(result['status'], 'fail')
+
+    def test_gate_retries_exit_2_once_with_the_same_argv(self):
+        verdict = json.dumps({'status': 'pass', 'exit_code': 0, 'violations': []})
+        self.fake('if [ -f "$0.count" ]; then printf \'%%s\\n\' \'%s\'; exit 0; '
+                  'else : > "$0.count"; exit 2; fi\n' % verdict)
+
+        self.assertEqual(guard.gate(self.root, 'abc', 'def'), (0, json.loads(verdict)))
+
+        self.fake('printf \'%s\\n\' "$*" >> "$0.argv"\nexit 2\n')
+        self.assertEqual(guard.gate(self.root, 'abc', 'def'), (2, None))
+        argv_file = self.bin / 'ci-guard.argv'
+        self.assertEqual(argv_file.read_text(encoding='utf-8').splitlines(),
+                         ['gate --base abc --head def'] * 2)
+
+    def test_gate_reports_a_tool_error_as_an_error(self):
+        self.fake('printf not-json\nexit 0\n')
+        self.assertEqual(guard.gate(self.root, 'abc', 'def'), (2, None))
+
+        with mock.patch.object(guard, 'GATE_TIMEOUT', 0.5):
+            self.fake('while :; do :; done\n')
+            self.assertEqual(guard.gate(self.root, 'abc', 'def'), (2, None))
+
+    def test_check_flags_returns_the_exit_code_and_its_payload(self):
+        self.fake('printf "[ERROR] checkout: expired\\n" >&2\nexit 1\n')
+
+        code, payload = guard.check_flags(self.root, 'flags.json')
+
+        self.assertEqual(code, 1)
+        self.assertIn('expired', payload['stderr'])
+
+    def test_decision_reads_the_routes_and_never_a_claim(self):
+        self.assertEqual(guard.decision({'status': 'pass', 'violations': []}), 'accept')
+        self.assertEqual(guard.decision({'status': 'fail', 'violations': [
+            {'route': 'reject_to_worker'}]}), 'repair')
+        self.assertEqual(guard.decision({'status': 'fail', 'violations': [
+            {'route': 'escalate_tampering'}]}), 'escalate')
+        self.assertEqual(guard.decision({'status': 'fail', 'violations': [
+            {'route': 'prune_or_migrate'}]}), 'escalate')
+        self.assertEqual(guard.decision({'status': 'blocked', 'violations': []}), 'blocked')
+        self.assertEqual(guard.decision(None), 'escalate')
+
+    def test_report_writes_the_artifact_under_an_ignored_path(self):
+        path = guard.report(self.root, {'status': 'pass', 'exit_code': 0, 'violations': [], 'round': 0})
+
+        self.assertEqual(path, self.root / guard.ARTIFACT)
+        written = json.loads(path.read_text(encoding='utf-8'))
+        self.assertEqual(written['decision'], 'accept')
+        self.assertEqual(written['schema'], 'foundation.guard/1')
+
+    def test_report_keeps_the_tree_clean(self):
+        subprocess.run(['git', 'init', '-q'], cwd=self.root, check=True)
+        subprocess.run(['git', 'config', 'user.email', 'test@example.com'], cwd=self.root, check=True)
+        subprocess.run(['git', 'config', 'user.name', 'Test'], cwd=self.root, check=True)
+        (self.root / '.gitignore').write_text(''.join(
+            ['%s\n' % line for line in ('.agents/artifacts/', 'state/', 'mise.local.toml', '.env',
+                                        '.env.*', '!.env.example', '__pycache__/', '*.pyc', '.ruff_cache/')]),
+            encoding='utf-8')
+        subprocess.run(['git', 'add', '.gitignore'], cwd=self.root, check=True)
+        subprocess.run(['git', 'commit', '-qm', 'seed'], cwd=self.root, check=True)
+
+        guard.report(self.root, {'status': 'pass', 'exit_code': 0, 'violations': []})
+
+        status = subprocess.run(['git', 'status', '--porcelain'], cwd=self.root, capture_output=True, text=True)
+        self.assertEqual(status.stdout.strip(), '')
+
     def test_check_flags_argv_is_a_list_of_strings(self):
         argv = guard.check_flags_argv('flags.json')
 
@@ -214,6 +378,45 @@ class GuardTests(unittest.TestCase):
         self.assertTrue(all(isinstance(item, str) for item in argv))
         self.assertEqual(guard.check_flags_argv('flags.json', path='/opt/<your-gate>'),
                          ['/opt/<your-gate>', 'check-flags', 'flags.json'])
+
+
+def real_binary():
+    """The gate on PATH, or None: the ledger round trip is proven against it when it exists."""
+    return shutil.which(guard.TOOL)
+
+
+@unittest.skipUnless(real_binary(), 'no gate binary on PATH: the rendered-ledger round trip is unproven')
+class RealBinaryTests(unittest.TestCase):
+    def test_rendered_ledger_is_read_by_a_real_gate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for args in (('init', '-q'), ('config', 'user.email', 'test@example.com'),
+                         ('config', 'user.name', 'Test')):
+                subprocess.run(['git', *args], cwd=root, capture_output=True, check=True)
+            (root / 'src').mkdir()
+            (root / 'src' / 'retry.py').write_text('def retry():\n    return 1\n', encoding='utf-8')
+            (root / 'tests').mkdir()
+            (root / 'tests' / 'test_retry.py').write_text(
+                '@inv INV-RETRY-001\n@tier unit\ndef test_retry():\n    assert True\n', encoding='utf-8')
+            ledger = root / guard.LEDGER
+            ledger.parent.mkdir(parents=True)
+            ledger.write_text(guard.render_invariants([{'id': 'retry', 'files': ['src/retry.py'],
+                                                       'invariants': ['INV-RETRY-001'],
+                                                       'outcome': 'One retry only.'}]), encoding='utf-8')
+            for args in (('add', '.'), ('commit', '-qm', 'base')):
+                subprocess.run(['git', *args], cwd=root, capture_output=True, check=True)
+            base = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=root, capture_output=True, text=True)
+            (root / 'src' / 'retry.py').write_text('def retry():\n    return 2\n', encoding='utf-8')
+            for args in (('add', '.'), ('commit', '-qm', 'head')):
+                subprocess.run(['git', *args], cwd=root, capture_output=True, check=True)
+            head = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=root, capture_output=True, text=True)
+
+            code, verdict = guard.gate(root, base.stdout.strip(), head.stdout.strip())
+
+            self.assertIsNotNone(verdict, 'the gate could not read the rendered ledger')
+            stages = verdict.get('stages') or {}
+            self.assertNotIn('ledger_reconcile', [one.get('stage') for one in verdict.get('violations') or []])
+            self.assertIn('ledger_reconcile', json.dumps(stages))
 
 
 if __name__ == '__main__':
