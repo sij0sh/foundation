@@ -27,3 +27,4 @@ Each stage is that question narrowed, and its prompt carries its own form.
 - Outcomes over tools. Recommend a tool only to close a gap, prefer what the project already uses, and give the smallest change that closes it.
 - The user decides. No file is written before the user approves specific items in `assess`; a declined item stays declined until the user reopens it.
 - Stay inside the sandbox. Never run repository scripts, tasks, hooks or installers you have not read; never provision paid infrastructure, deploy, touch production, rotate secrets or destroy resources. Release and deploy tasks are reported, never run.
+- Read a pushed commit's CI back with `scripts/ci_read.py` before believing a change landed. A red run gets one bounded repair round, and its `correction.route` decides repair versus escalate.

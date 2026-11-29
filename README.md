@@ -26,6 +26,17 @@ Run each printed stage as its own execution, then pipe the JSON payload into `do
 
 `interview` and `assess` talk to the user; run them in the main agent context. `scripts/audit.py` and `scripts/validate.py` are read-only and never execute project code.
 
+## Reading CI back
+
+After a push, `scripts/ci_read.py` reads that commit's Actions result back as one bounded JSON envelope and classifies a red run into a correction route. It prints no run logs and never pushes, retries or edits. It needs a fine-grained token scoped to `Actions: read-only` plus `Metadata: read-only`, exported as `ACTION_TOKEN` (else `GITHUB_TOKEN`, then `GH_TOKEN`); with no token it exits 2 and reports `no-token` without calling the API.
+
+```sh
+mise run ci-read
+python3 scripts/ci_read.py --root . --commit "$(git rev-parse HEAD)" --workflow guardrails
+```
+
+Exit 0 means the run for that exact commit was observed green, 1 means it completed red, and 2 means the result is undeterminable. See `references/ci-readback.md`.
+
 ## Development
 
 ```sh
@@ -48,7 +59,8 @@ scripts/workflowlib/     stages, CLI helpers, optional state storage
 scripts/workflowlib/registry.py  capability outcomes, evidence globs, and enforcing task names
 scripts/audit.py         read-only project scan (JSON)
 scripts/validate.py      read-only changed-file checks (JSON)
-references/              greenfield and brownfield rules
+scripts/ci_read.py       read-only GitHub Actions read-back (JSON)
+references/              greenfield, brownfield and CI read-back rules
 assets/                  mise, CI, Renovate, and ADR templates
 docs/architecture.md     architecture overview
 docs/adr/                accepted decisions
@@ -57,4 +69,4 @@ tests/                   unit and integration tests
 
 ## Status
 
-Version 0.0.1 (`VERSION`). Local-only for now: no remote, CI, or dependency-update service is configured. `assets/ci.yml` and `assets/renovate.json` are ready to adopt once a remote exists. Project decisions are recorded in `.agents/foundation.json`. Drift checking, external adapters and profiles are deferred with their reopen conditions in `docs/adr/0003-capability-registry-and-derived-levels.md`.
+Version 0.0.2 (`VERSION`). Local-only for now: no remote, CI, or dependency-update service is configured. `assets/ci.yml` and `assets/renovate.json` are ready to adopt once a remote exists. Project decisions are recorded in `.agents/foundation.json`. Drift checking, external adapters and profiles are deferred with their reopen conditions in `docs/adr/0003-capability-registry-and-derived-levels.md`.
