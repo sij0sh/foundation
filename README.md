@@ -61,7 +61,7 @@ scripts/audit.py         read-only project scan (JSON)
 scripts/validate.py      read-only changed-file checks (JSON)
 scripts/ci_read.py       read-only GitHub Actions read-back (JSON)
 references/              greenfield, brownfield and CI read-back rules
-assets/                  mise, CI, Renovate, and ADR templates
+assets/                  mise, CI, Renovate, ADR, and guardrail-gate templates
 docs/architecture.md     architecture overview
 docs/adr/                accepted decisions
 tests/                   unit and integration tests
