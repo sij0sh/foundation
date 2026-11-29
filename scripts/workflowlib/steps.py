@@ -3,6 +3,7 @@
 Stateless: nothing saved; `done --stage S` names the finished stage and the orchestrator carries results.
 Every check receives the run's root and reads that tree, whatever the working directory.
 """
+import fnmatch
 import json
 import subprocess
 import sys
@@ -16,6 +17,9 @@ ORDER = ['discover', 'interview', 'assess', 'apply', 'validate']
 SCRIPTS = Path(__file__).resolve().parents[1]
 DECISIONS = '.agents/foundation.json'
 RECORD = 'decisions-record'
+# Capability ids added after 0.0.8 that a payload written against 0.0.8 may omit: the audit still
+# derives their level. One minor version of back-fill only, removed at 0.2.0.
+BACKFILL_IDS = ('guardrails',)
 
 PROMPTS = {
     'discover': (
@@ -89,6 +93,12 @@ def _audit(root):
     return report
 
 
+def _outside(root, paths):
+    """Paths that resolve outside `root`: the containment test every written path passes."""
+    base = Path(root).resolve()
+    return [p for p in paths if base != Path(base, p).resolve() and base not in Path(base, p).resolve().parents]
+
+
 def check_discover(state, payload, root):
     report = _audit(root)
     if report.get('root') != str(Path(root).resolve()):
@@ -106,19 +116,214 @@ def check_interview(state, payload, root):
         raise ValueError('`decisions` must be an object.')
 
 
+ITEM_KEYS = ('id', 'capability', 'outcome', 'files', 'invariants', 'check', 'evidence')
+AUTONOMY_LEVELS = ('supervised', 'unattended')
+KEBAB_CHARS = set('abcdefghijklmnopqrstuvwxyz0123456789')
+INVARIANT_CHARS = set('ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-')
+# Tokens a bounded commit may never hold: they rewrite published history, skip a hook or leave the machine.
+VERBOTEN = ('--amend', '--no-verify', 'push')
+
+
+def _text(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _kebab(value):
+    return _text(value) and all(part and set(part) <= KEBAB_CHARS for part in value.split('-'))
+
+
+def _invariant(value):
+    return (_text(value) and value.startswith('INV-') and bool(value[4:])
+            and set(value[4:]) <= INVARIANT_CHARS)
+
+
+def _argv(value):
+    return isinstance(value, list) and bool(value) and all(_text(token) for token in value)
+
+
+def _verboten(argv):
+    """The token a bounded commit may not hold; `-a` counts only as its own token."""
+    for token in argv:
+        if token == '-a' or any(bad in token for bad in VERBOTEN):
+            return token
+    return None
+
+
+def _covered(path, glob):
+    """`glob` covers `path`: `**` spans directories, `*` and `?` stay inside one name."""
+    names, pattern = path.split('/'), glob.rstrip('/').split('/')
+
+    def walk(name, step):
+        if step == len(pattern):
+            return name == len(names)
+        if pattern[step] == '**':
+            return any(walk(k, step + 1) for k in range(name, len(names) + 1))
+        return (name < len(names) and fnmatch.fnmatchcase(names[name], pattern[step])
+                and walk(name + 1, step + 1))
+
+    return walk(0, 0)
+
+
+def _approves(entry, argv):
+    """A `run` entry approves a command as the argv list itself or as the words it spells."""
+    return entry == argv or entry == ' '.join(argv)
+
+
+def _anchored(glob, files):
+    """The glob's literal leading directory is one a plan item already writes in."""
+    literal = []
+    for part in glob.rstrip('/').split('/'):
+        if any(char in part for char in '*?['):
+            break
+        literal.append(part)
+    prefix = '/'.join(literal)
+    return bool(prefix) and any(f == prefix or f.startswith(prefix + '/') for f in files)
+
+
+def _plan_items(payload, approved, root):
+    """The approved plan items, each naming one change, its bounds and the check that proves it."""
+    plan = payload.get('plan')
+    if plan is None:
+        return []
+    if not isinstance(plan, dict):
+        raise ValueError('`plan` must be an object with `items`.')
+    items = plan.get('items')
+    if not isinstance(items, list):
+        raise ValueError('`plan` `items` must be a list of plan items.')
+    seen = []
+    for item in items:
+        if not isinstance(item, dict):
+            raise ValueError('`plan` items must be objects.')
+        key = item.get('id')
+        if not _kebab(key):
+            raise ValueError('`plan` item `id` must be a non-empty kebab-case string.')
+        if key in seen:
+            raise ValueError(f'`plan` item `{key}` appears twice; ids are unique.')
+        seen.append(key)
+        short = [k for k in ITEM_KEYS if k not in item]
+        if short:
+            raise ValueError(f'`plan` item `{key}` is missing: {", ".join(short)}.')
+        extra = [k for k in item if k not in ITEM_KEYS]
+        if extra:
+            raise ValueError(f'`plan` item `{key}` has unknown keys: {", ".join(extra)}.')
+        capability = item['capability']
+        if capability not in REGISTRY:
+            raise ValueError(f'`plan` item `{key}` `capability` is not a registry id: {capability}.')
+        if capability not in approved:
+            raise ValueError(f'`plan` item `{key}` needs `{capability}` in `approved`; '
+                             'the user did not approve it.')
+        if not _text(item['outcome']):
+            raise ValueError(f'`plan` item `{key}` needs a non-empty `outcome`.')
+        files = item['files']
+        if not isinstance(files, list) or not files or not all(_text(f) for f in files):
+            raise ValueError(f'`plan` item `{key}` `files` must be a non-empty list of repo-relative paths.')
+        outside = _outside(root, files)
+        if outside:
+            raise ValueError(f'`plan` item `{key}` `files` outside the project root: {", ".join(outside)}.')
+        invariants = item['invariants']
+        if not isinstance(invariants, list) or not all(_invariant(v) for v in invariants):
+            raise ValueError(f'`plan` item `{key}` `invariants` must be `INV-` ids of A-Z, 0-9 and dashes.')
+        if item['check'] is not None and not _argv(item['check']):
+            raise ValueError(f'`plan` item `{key}` `check` must be an argv list of non-empty strings, or null.')
+        evidence = item['evidence']
+        if not isinstance(evidence, list) or not all(_text(e) for e in evidence):
+            raise ValueError(f'`plan` item `{key}` `evidence` must be a list of repo-relative paths.')
+        outside = _outside(root, evidence)
+        if outside:
+            raise ValueError(f'`plan` item `{key}` `evidence` outside the project root: {", ".join(outside)}.')
+    return items
+
+
+def _autonomy(payload, run, items, root):
+    """The autonomy contract, bounded by what the same approval covers: no write or spawn outside it."""
+    block = payload.get('autonomy')
+    if block is None:
+        return
+    if not isinstance(block, dict):
+        raise ValueError('`autonomy` must be an object.')
+    level = block.get('level', 'supervised')
+    if level not in AUTONOMY_LEVELS:
+        raise ValueError(f'`autonomy` `level` must be one of: {", ".join(AUTONOMY_LEVELS)}.')
+    approver = block.get('approver', '')
+    if not isinstance(approver, str):
+        raise ValueError('`autonomy` `approver` must be a string.')
+    if level == 'unattended' and not approver.strip():
+        raise ValueError('`autonomy` `unattended` needs a non-empty `approver`.')
+    cap = block.get('attempt_cap', 3)
+    if not isinstance(cap, int) or isinstance(cap, bool) or not 1 <= cap <= 5:
+        raise ValueError('`autonomy` `attempt_cap` must be an integer from 1 to 5.')
+    commit = block.get('commit', {})
+    if not isinstance(commit, dict):
+        raise ValueError('`autonomy` `commit` must be an object.')
+    allowed = commit.get('allowed', False)
+    if not isinstance(allowed, bool):
+        raise ValueError('`autonomy` `commit` `allowed` must be true or false.')
+    prefix = commit.get('message_prefix', '')
+    if not isinstance(prefix, str):
+        raise ValueError('`autonomy` `commit` `message_prefix` must be a string.')
+    write_allow = block.get('write_allow', [])
+    if not isinstance(write_allow, list) or not all(_text(g) for g in write_allow):
+        raise ValueError('`autonomy` `write_allow` must be a list of repo-relative globs.')
+    outside = _outside(root, write_allow)
+    if outside:
+        raise ValueError(f'`autonomy` `write_allow` outside the project root: {", ".join(outside)}.')
+    files = [f for item in items for f in item['files']]
+    uncovered = [f for f in files if not any(_covered(f, g) for g in write_allow)]
+    if uncovered:
+        raise ValueError(f'`autonomy` `write_allow` does not cover plan `files`: {", ".join(uncovered)}.')
+    # The record is approved by id (`RECORD`) and written at `DECISIONS`: both spellings may stand
+    # beyond the plan files, and nothing else may.
+    extra = [g for g in write_allow if g.rstrip('/') not in (RECORD, DECISIONS)
+             and not any(_covered(f, g) for f in files)]
+    if extra:
+        raise ValueError(f'`autonomy` `write_allow` may add only the record: {", ".join(extra)}.')
+    # A glob starting at the root (`**`, `*`) covers every plan file and so passes the check above
+    # while unlocking the whole tree; every glob must name a directory a plan item writes in.
+    loose = [g for g in write_allow if g.rstrip('/') not in (RECORD, DECISIONS)
+             and not _anchored(g, files)]
+    if loose:
+        raise ValueError(f'`autonomy` `write_allow` glob is unanchored, so it unlocks paths the plan '
+                         f'never names: {", ".join(loose)}.')
+    commands = block.get('command_allow', [])
+    if not isinstance(commands, list):
+        raise ValueError('`autonomy` `command_allow` must be a list of argv lists.')
+    for argv in commands:
+        if not _argv(argv):
+            raise ValueError('`autonomy` `command_allow` entries must be argv lists of non-empty strings.')
+        bad = _verboten(argv)
+        if bad:
+            raise ValueError(f'`autonomy` `command_allow` entry holds `{bad}`; commits stay local and '
+                             'never skip a hook.')
+        if not any(_approves(entry, argv) for entry in run):
+            raise ValueError(f'`autonomy` `command_allow` entry not in `run`: {" ".join(argv)}.')
+    if allowed:
+        if not prefix.strip():
+            raise ValueError('`autonomy` `commit` `allowed` needs a non-empty `message_prefix`.')
+        if not any(argv[:3] == ['git', 'add', '--'] and len(argv) > 3 for argv in commands):
+            raise ValueError('`autonomy` `commit` `allowed` needs a `["git", "add", "--", ...]` entry '
+                             'in `command_allow`.')
+        if not any(argv[:3] == ['git', 'commit', '-m'] and len(argv) > 3 for argv in commands):
+            raise ValueError('`autonomy` `commit` `allowed` needs a `["git", "commit", "-m", ...]` '
+                             'entry in `command_allow`.')
+
+
 def check_assess(state, payload, root):
     _enum(payload, 'mode', ['audit', 'plan'])
     caps = payload.get('capabilities')
     if not isinstance(caps, dict):
         raise ValueError('`capabilities` must be an object keyed by capability id.')
-    missing = [k for k in REGISTRY if k not in caps]
+    missing = [k for k in REGISTRY if k not in caps and k not in BACKFILL_IDS]
     if missing:
         raise ValueError(f'Classify every capability; missing: {", ".join(missing)}.')
     approved = payload.get('approved')
     if not isinstance(approved, list) or any(a not in REGISTRY and a != RECORD for a in approved):
         raise ValueError(f'`approved` must be a list of capability ids or `{RECORD}`.')
-    if payload['mode'] == 'audit' and set(approved) - {RECORD}:
-        raise ValueError(f'Audit mode writes only the record; `approved` may hold only `{RECORD}`.')
+    if payload['mode'] == 'audit':
+        if set(approved) - {RECORD}:
+            raise ValueError(f'Audit mode writes only the record; `approved` may hold only `{RECORD}`.')
+        for key in ('plan', 'autonomy'):
+            if payload.get(key) is not None:
+                raise ValueError(f'`{key}` is only legal in plan mode; audit mode writes only the record.')
     derived = {k: v['level'] for k, v in _audit(root)['capabilities'].items()}
     for key, claim in caps.items():
         if not isinstance(claim, dict) or not str(claim.get('evidence', '')).strip():
@@ -136,8 +341,11 @@ def check_assess(state, payload, root):
             raise ValueError(f'`{key}` keeps the audit level; the audit does not judge it.')
         elif LADDER.index(level) > LADDER.index(derived[key]):
             raise ValueError(f'`{key}` claims `{level}`; the audit derives at most `{derived[key]}`.')
-    if not isinstance(payload.get('run', []), list):
+    run = payload.get('run', [])
+    if not isinstance(run, list):
         raise ValueError('`run` must be a list of approved commands.')
+    items = _plan_items(payload, approved, root)
+    _autonomy(payload, run, items, root)
 
 
 def check_apply(state, payload, root):
@@ -158,8 +366,7 @@ def check_apply(state, payload, root):
     changed = payload.get('changed')
     if not isinstance(changed, list) or not changed:
         raise ValueError('`changed` must list the files written.')
-    base = Path(root).resolve()
-    outside = [c for c in changed if base != Path(base, c).resolve() and base not in Path(base, c).resolve().parents]
+    outside = _outside(root, changed)
     if outside:
         raise ValueError(f'`changed` paths outside the project root: {", ".join(map(str, outside))}.')
 

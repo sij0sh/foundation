@@ -8,3 +8,4 @@
 - ADRs: capture decisions already visible in the code as `Status: accepted (retroactive)`; do not invent rationale, leave `Context` for the user when unknown.
 - Onboarding: compare README steps with actual config and report mismatches; run them only with approval.
 - Changes: one capability per change, each reviewable on its own; never reformat or reorder existing config.
+- Plan: `assess` carries `plan.items` (capability, outcome, `files`, invariant ids, `check` argv, evidence) and the `autonomy` bounds — level and approver, attempt cap, write and command allowlists, whether `apply` may commit; `apply` lands one commit per item. Ratchet: the invariant ledger starts advisory, the base commit is the one recorded at discover and never moves forward mid-run, and existing debt is recorded deferred, never waived.

@@ -16,3 +16,5 @@ Day one (propose when the gap is missing):
 Only when a deploy target is chosen: OpenTofu (default) or Pulumi (team prefers general-purpose languages), with remote state and reviewed plans.
 
 Defer unless a stated need demands it: Kubernetes, Helm, service meshes, GitOps controllers, platform portals, Dev Containers, OpenTelemetry, policy-as-code. Start as a modular monolith with one deployment path.
+
+`assess` carries the plan as data: `plan.items` names each change with its capability, outcome, `files`, invariant ids, the `check` argv that proves it and the evidence it leaves, and `autonomy` bounds the run — level and approver, attempt cap, write and command allowlists, whether `apply` may commit. One approval covers the plan and its bounds; `apply` lands one commit per item, so a gate has a range of commits to diff.
