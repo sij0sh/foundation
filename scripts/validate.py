@@ -8,12 +8,23 @@ Python 3.9+; TOML needs 3.11+ (else skipped); YAML needs PyYAML (else skipped).
 import argparse
 import fnmatch
 import json
+import re
 import subprocess
 import sys
+from datetime import date
 from pathlib import Path
 
 ENV_OK = ('.env.example', '.env.sample', '.env.template', '.envrc')
 JSONC = ('tsconfig*.json', 'jsconfig*.json', '.vscode/*', 'devcontainer.json', '.devcontainer/*')
+# The credential inventory holds names and metadata. These are the only fields with a meaning, so a field
+# that could carry a value is reported instead of read.
+CRED_REQUIRED = ('purpose', 'owner', 'storage', 'scopes', 'verify')
+CRED_KEYS = set(CRED_REQUIRED) | {'consumers', 'rotation', 'reviewed', 'expires_at', 'permanent', 'justification'}
+CRED_STORAGE = ('env', 'ci-secret', 'secret-manager', 'sops', 'file')
+CRED_ISO_DATE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
+CRED_CADENCE = re.compile(r'^(none|\d+[dwmy])$')
+CRED_NAME = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*$')
+CRED_UNANSWERED = re.compile(r'^<.*>$')
 
 
 def git(root, *args):
@@ -90,6 +101,92 @@ def artifact_problem(path):
     return None
 
 
+def credential_entries(path):
+    """Credential names mapped to their fields, read as lines so no YAML parser is needed here.
+
+    Only the shape matters: an unindented `NAME:` opens an entry, an indented `field: value` fills it.
+    Values are kept as text because a field that should not exist is the caller's problem, not ours.
+    """
+    try:
+        lines = path.read_text(encoding='utf-8').splitlines()
+    except (OSError, UnicodeDecodeError):
+        return None
+    entries, current = {}, None
+    for number, raw in enumerate(lines, 1):
+        line = raw.split(' #', 1)[0].rstrip()
+        if not line.strip() or line.lstrip().startswith('#'):
+            continue
+        if not line.startswith((' ', '\t')):
+            current = line.rstrip(':').strip()
+            entries.setdefault(current, {})
+            continue
+        key, _, value = line.strip().partition(':')
+        entries.setdefault(current or '', {}).setdefault(key.strip(), []).append((number, value.strip()))
+    return entries
+
+
+def documented_vars(root):
+    """Variable names the committed env templates declare. Values are neither read nor reported."""
+    names = set()
+    for candidate in ENV_OK[:3]:
+        path = root / candidate
+        try:
+            lines = path.read_text(encoding='utf-8').splitlines()
+        except (OSError, UnicodeDecodeError):
+            continue
+        for line in lines:
+            if '=' in line and not line.lstrip().startswith('#'):
+                names.add(line.split('=', 1)[0].strip())
+    return names
+
+
+def credentials_problem(root, today=None):
+    """What the credential inventory gets wrong, or None when there is no inventory to judge.
+
+    Whole-tree, not diff-scoped: an inventory is either complete or it is not. Expiry needs a date, so
+    `today` is a parameter the tests can fix.
+    """
+    path = root / '.agents' / 'credentials.yaml'
+    if not path.is_file():
+        return None
+    entries = credential_entries(path)
+    if entries is None:
+        return ['unreadable inventory']
+    today = today or date.today()
+    problems = [] if entries else ['inventory lists no credentials']
+    for name, fields in entries.items():
+        if not CRED_NAME.match(name):
+            problems.append(f'{name or "<unnamed>"} is not a variable name')
+            continue
+        unknown = sorted(set(fields) - CRED_KEYS)
+        if unknown:
+            problems.append(f'{name} has fields that carry no meaning here: {", ".join(unknown)}')
+        repeated = sorted(key for key, rows in fields.items() if len(rows) > 1)
+        if repeated:
+            problems.append(f'{name} repeats {", ".join(repeated)}')
+        for key in CRED_REQUIRED:
+            if not fields.get(key) or not fields[key][0][1]:
+                problems.append(f'{name} is missing {key}')
+            elif CRED_UNANSWERED.match(fields[key][0][1]):
+                problems.append(f'{name} {key} is still a placeholder')
+        storage = (fields.get('storage') or [('', '')])[0][1]
+        if storage and storage not in CRED_STORAGE:
+            problems.append(f'{name} stores in {storage}; expected one of {", ".join(CRED_STORAGE)}')
+        rotation = (fields.get('rotation') or [('', '')])[0][1]
+        if rotation and not CRED_CADENCE.match(rotation):
+            problems.append(f'{name} rotation {rotation} is not a cadence like 90d')
+        expires = (fields.get('expires_at') or [('', '')])[0][1]
+        if expires:
+            if not CRED_ISO_DATE.match(expires):
+                problems.append(f'{name} expires_at {expires} is not YYYY-MM-DD')
+            elif expires < today.isoformat():
+                problems.append(f'{name} expired on {expires}')
+    missing = sorted(documented_vars(root) - set(entries))
+    if missing:
+        problems.append(f'env template documents variables the inventory never names: {", ".join(missing)}')
+    return problems
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', default='.', help='project root')
@@ -144,6 +241,12 @@ def main():
         record('guard artifact is consistent', 'skipped', 'not evidenced')
     else:
         record('guard artifact is consistent', 'fail' if problem else 'pass', problem or '')
+
+    inventory = credentials_problem(root)
+    if inventory is None:
+        record('credential inventory is complete', 'skipped', 'not evidenced')
+    else:
+        record('credential inventory is complete', 'fail' if inventory else 'pass', '; '.join(inventory)[:400])
 
     failed = [c['name'] for c in checks if c['status'] == 'fail']
     print(json.dumps({'changed': changed, 'checks': checks, 'failed': failed}, indent=2))

@@ -11,6 +11,7 @@ Day one (propose when the gap is missing):
 - Migrations from the chosen framework's tool, only once a database is chosen.
 - `docs/architecture.md` with a Mermaid diagram; `docs/adr/0001-*.md` recording the stack choice.
 - `.gitignore` covering `.env*` except `.env.example`; `.env.example` lists variables without values.
+- `.agents/credentials.yaml` as soon as the project needs any credential: one entry per variable, with owner, storage, scopes and rotation. `assets/credentials.example.yaml` is the shape; a `.env.example` variable the inventory never names fails `scripts/validate.py`.
 - `renovate.json` once there is a remote host and CI to validate update PRs.
 
 Only when a deploy target is chosen: OpenTofu (default) or Pulumi (team prefers general-purpose languages), with remote state and reviewed plans.

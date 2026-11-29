@@ -10,8 +10,8 @@ PACKAGE = SCRIPTS / 'workflowlib'
 LOCAL = {'cli', 'flow', 'guard', 'registry', 'steps', 'storage'}
 
 FALLBACK_STDLIB = {
-    'argparse', 'contextlib', 'fnmatch', 'hashlib', 'importlib', 'json', 'os', 'pathlib',
-    're', 'shlex', 'shutil', 'subprocess', 'sys', 'time',
+    'argparse', 'contextlib', 'datetime', 'fnmatch', 'hashlib', 'importlib', 'json', 'os',
+    'pathlib', 're', 'shlex', 'shutil', 'subprocess', 'sys', 'time',
 }
 STDLIB = set(getattr(sys, 'stdlib_module_names', ())) or FALLBACK_STDLIB
 

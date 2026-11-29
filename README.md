@@ -61,8 +61,8 @@ scripts/workflowlib/registry.py  capability outcomes, evidence globs, and enforc
 scripts/audit.py         read-only project scan (JSON)
 scripts/validate.py      read-only changed-file checks (JSON)
 scripts/ci_read.py       read-only GitHub Actions read-back (JSON)
-references/              greenfield, brownfield and CI read-back rules
-assets/                  mise, CI, Renovate, ADR, and guardrail-gate templates
+references/              greenfield, brownfield, credential and CI read-back rules
+assets/                  mise, CI, Renovate, ADR, guardrail-gate and credential-inventory templates
 docs/architecture.md     architecture overview
 docs/adr/                accepted decisions
 tests/                   unit and integration tests
@@ -70,4 +70,4 @@ tests/                   unit and integration tests
 
 ## Status
 
-Version 0.1.0 (`VERSION`): the stage graph is `discover -> interview -> assess -> apply -> guard -> validate`, and the guardrail gate ships as an adapter. The gate itself is external: the skill probes it, renders its inputs and routes its verdict, and blocks instead of passing when it is absent. `assets/ci.yml`, `assets/guard/ci-guardrails.yml` and `assets/renovate.json` are templates this repo has not adopted. Project decisions are recorded in `.agents/foundation.json`. Drift checking, profiles and the remaining adapters are deferred with their reopen conditions in `docs/adr/0003-capability-registry-and-derived-levels.md` and `docs/adr/0004-guardrail-gate.md`.
+Version 0.2.0 (`VERSION`): the stage graph is `discover -> interview -> assess -> apply -> guard -> validate`, and the guardrail gate ships as an adapter. The gate itself is external: the skill probes it, renders its inputs and routes its verdict, and blocks instead of passing when it is absent. Credentials have a review process and a committed inventory, `.agents/credentials.yaml`, that holds names and metadata only and is checked by `scripts/validate.py`. `assets/ci.yml`, `assets/guard/ci-guardrails.yml` and `assets/renovate.json` are templates this repo has not adopted. Project decisions are recorded in `.agents/foundation.json`. Drift checking, profiles and the remaining adapters are deferred with their reopen conditions in `docs/adr/0003-capability-registry-and-derived-levels.md` and `docs/adr/0004-guardrail-gate.md`.

@@ -18,7 +18,7 @@ _HERE = str(Path(__file__).resolve().parent)
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-from workflowlib.registry import BOUNDARY_WIRING, REGISTRY, TASK_CAPS, TASK_REQUIRED  # noqa: E402
+from workflowlib.registry import BOUNDARY_WIRING, REGISTRY, SECRET_WIRING, TASK_CAPS, TASK_REQUIRED  # noqa: E402
 
 SKIP = {'.git', 'node_modules', '.venv', 'venv', 'vendor', 'target', 'dist', 'build', '__pycache__', '.terraform'}
 MANIFESTS = {
@@ -33,6 +33,8 @@ ENV_OK = ('.env.example', '.env.sample', '.env.template', '.envrc')
 # `<placeholder>` the operator has to fill in. A scaffold line is not evidence until someone edits it.
 PLACEHOLDER = re.compile(r'^\s*(?::|true\b|echo\b)|TODO|placeholder|\bhere\b|<[^<>\s][^<>]*>', re.IGNORECASE)
 RECIPE = re.compile(r'^[A-Za-z_][A-Za-z0-9_-]*$')
+# Evidence that states what a project needs, beyond keeping files out of Git.
+SECRETS_DOCUMENTED = ('.env.example', '.env.sample', '.sops.yaml', '.gitleaks.toml')
 
 
 def first_line(text):
@@ -200,15 +202,24 @@ def read_tasks(root, required):
 
 
 def runs_task(cap, name, blocks, files):
-    """A task named `name` that actually does the job: non-placeholder, and for architecture the
-    command names the declared boundary tool or config."""
+    """A task named `name` that actually does the job: non-placeholder, and for a capability whose wiring
+    is a specific tool, a command that names that tool or its config."""
+    wiring = {'architecture-boundaries': names_boundary, 'credentials-managed': names_credentials}.get(cap)
     for block in blocks:
         for task in block['found']:
             if task['name'] != name or task['placeholder']:
                 continue
-            if cap != 'architecture-boundaries' or names_boundary(task['command'], files):
+            if wiring is None or wiring(task['command'], files):
                 return True
     return False
+
+
+def names_credentials(command, files):
+    """A command that scans for secrets or reads the inventory: naming it is the only signal a scan can give."""
+    text = (command or '').lower()
+    if any(token in text for token in SECRET_WIRING):
+        return True
+    return any(Path(name).name.lower() in text for name in files)
 
 
 def names_boundary(command, files):
@@ -239,6 +250,8 @@ def derive(cap, entry, root, files, blocks, tracked_env):
         return 'unavailable', 'no file signal; inspect the source'
     if cap == 'secrets-excluded' and tracked_env:
         return 'detected', f'tracked env file: {tracked_env[0]}'
+    if cap == 'secrets-excluded' and files and not any(Path(n).name in SECRETS_DOCUMENTED for n in files):
+        return 'detected', 'ignored env files are not a documented variable list'
     if cap == 'runtime-versions' and latest_pin(root, files):
         return 'detected', 'a tool version is pinned to latest'
     required = TASK_CAPS.get(cap)

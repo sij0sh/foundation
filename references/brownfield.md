@@ -7,5 +7,6 @@
 - Architecture: reverse-engineer a draft from code and config; mark it `Status: draft, inferred` until the user confirms. Do not propose a boundary checker the toolchain cannot support in-repo; record the gap instead.
 - ADRs: capture decisions already visible in the code as `Status: accepted (retroactive)`; do not invent rationale, leave `Context` for the user when unknown.
 - Onboarding: compare README steps with actual config and report mismatches; run them only with approval.
+- Credentials: list the ones already in use by reading config and CI, then ask the owner what each may do and where it lives. The inventory records what you find; it never asks for a value, and a credential whose scope nobody can state stays a gap.
 - Changes: one capability per change, each reviewable on its own; never reformat or reorder existing config.
 - Plan: `assess` carries `plan.items` (capability, outcome, `files`, invariant ids, `check` argv, evidence) and the `autonomy` bounds — level and approver, attempt cap, write and command allowlists, whether `apply` may commit; `apply` lands one commit per item. Ratchet: the invariant ledger starts advisory, the base commit is the one recorded at discover and never moves forward mid-run, and existing debt is recorded deferred, never waived.

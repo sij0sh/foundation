@@ -7,12 +7,16 @@ from files) and the task names that would enforce it (`None` where the audit can
 LADDER = ('none', 'detected', 'configured', 'enforced')
 MARKERS = ('unavailable', 'n/a')
 TASK_REQUIRED = ('setup', 'test', 'lint')      # plus 'build' when a packaging manifest exists
-TASK_REPORTED = ('dev', 'check', 'guard', 'arch', 'verify', 'release', 'deploy', 'smoke')  # optional; never 'missing'
+TASK_REPORTED = ('dev', 'check', 'guard', 'arch', 'verify', 'release', 'deploy', 'smoke',
+                 'secrets')  # optional; never 'missing'
 # Task names whose real commands are the capability itself, not just its wiring.
 TASK_CAPS = {'one-command-setup': ('setup',), 'tests-lint': ('test', 'lint')}
 # A command wires architecture enforcement only when it names the declared tool or config.
 BOUNDARY_WIRING = ('importlinter', 'import-linter', 'lint-imports', 'dependency-cruiser', 'depcruise',
                    'archunit', 'arch-test', 'boundar', 'openapi', 'schema')
+# A command wires credential handling only when it scans for secrets or reads the inventory.
+SECRET_WIRING = ('gitleaks', 'detect-secrets', 'detect_secrets', 'trufflehog', 'git-secrets', 'gitsecret',
+                 'sops', 'secretlint', 'credentials.yaml', 'validate.py')
 
 REGISTRY = {
     'runtime-versions': {
@@ -85,6 +89,11 @@ REGISTRY = {
         'outcome': 'Secrets kept out of Git; .env.example documents variables',
         'evidence': ['.gitignore', '.env.example', '.env.sample', '.sops.yaml', '.gitleaks.toml'],
         'enforced_by': None,
+    },
+    'credentials-managed': {
+        'outcome': 'Every credential named, owned, scoped and dated in a committed inventory that holds no values',
+        'evidence': ['.agents/credentials.yaml', '.env.example', '.env.sample'],
+        'enforced_by': ('secrets', 'check'),
     },
     'deployment-doc': {
         'outcome': 'Deployment process documented and automated where it exists',

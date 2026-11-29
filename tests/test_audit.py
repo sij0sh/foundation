@@ -122,7 +122,7 @@ class AuditTests(unittest.TestCase):
             self.assertIn('mise.toml', caps['runtime-versions']['evidence'])
             self.assertEqual(caps['runtime-versions']['level'], 'configured')
             self.assertIn('tests', caps['tests-lint']['evidence'])
-            self.assertEqual(caps['secrets-excluded']['level'], 'configured')
+            self.assertEqual(caps['secrets-excluded']['level'], 'detected')
             self.assertEqual(tasks_by_runner(report)['mise']['missing'], ['setup', 'test', 'lint', 'build'])
 
     def test_non_repo_root_reports_git_unavailable(self):
@@ -258,6 +258,46 @@ class AuditTests(unittest.TestCase):
 
         self.assertEqual(block['missing'], [])
         self.assertLessEqual({'setup', 'test', 'lint'}, {task['name'] for task in block['found']})
+
+    def test_credentials_managed_derivations(self):
+        ledger = 'TOKEN:\n  purpose: x\n  owner: y\n  storage: env\n  scopes: none\n  verify: z\n'
+        cases = {
+            'none': ({}, 'none'),
+            'inventory-only': ({'.agents/credentials.yaml': ledger}, 'configured'),
+            'plain-check': ({'.agents/credentials.yaml': ledger,
+                             'mise.toml': '[tasks.check]\nrun = "make check"\n'}, 'configured'),
+            'scanner-task': ({'.agents/credentials.yaml': ledger,
+                              'mise.toml': '[tasks.secrets]\nrun = "gitleaks detect"\n'}, 'enforced'),
+            'inventory-read-by-check': ({'.agents/credentials.yaml': ledger,
+                                         'mise.toml': '[tasks.check]\nrun = "python scripts/validate.py"\n'},
+                                        'enforced'),
+        }
+        for case, (files, expected) in cases.items():
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                for name, text in files.items():
+                    write(root, name, text)
+
+                self.assertEqual(audit(root)['capabilities']['credentials-managed']['level'], expected)
+
+    def test_a_placeholder_scanner_task_does_not_read_enforced(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root, '.agents/credentials.yaml',
+                  'TOKEN:\n  purpose: x\n  owner: y\n  storage: env\n  scopes: none\n  verify: z\n')
+            write(root, 'mise.toml', '[tasks.secrets]\nrun = "echo gitleaks goes here"\n')
+
+            self.assertEqual(audit(root)['capabilities']['credentials-managed']['level'], 'configured')
+
+    def test_gitignore_alone_is_not_a_documented_variable_list(self):
+        for with_template, expected in ((False, 'detected'), (True, 'configured')):
+            with self.subTest(with_template=with_template), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                write(root, '.gitignore', '.env\n')
+                if with_template:
+                    write(root, '.env.example', 'TOKEN=<your-token>\n')
+
+                self.assertEqual(audit(root)['capabilities']['secrets-excluded']['level'], expected)
 
     @unittest.skipUnless(shutil.which('git'), 'git is required')
     def test_tracked_env_file_caps_secrets_excluded(self):

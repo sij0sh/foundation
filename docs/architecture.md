@@ -26,8 +26,8 @@ flowchart LR
 - `scripts/workflow.py` is the CLI. `start` prints the first stage; `done --stage S` validates the finished stage's JSON payload and prints the next. `guard` runs between `apply` and `validate` and may hand one bounded repair round back to `apply`, so `validate` always ends the run.
 - `scripts/workflowlib/steps.py` is the single source of stage order, prompts, and payload checks. `scripts/workflowlib/registry.py` is the single source of capabilities: each id's outcome, its file evidence, and the task names that would enforce it, on the ordered level axis. `MODE = 'stateless'` means nothing is saved between executions.
 - `scripts/workflowlib/flow.py` implements start/status/done/abandon for both modes; `cli.py` handles JSON input and printed commands; `storage.py` provides the optional stateful backend.
-- `scripts/audit.py` derives each capability's level from file and task evidence and reports git facts, without executing project code. `scripts/validate.py` parses only changed or untracked files and checks for committed secrets. `scripts/ci_read.py` is read-only too, but sits outside the stage graph: it reads one pushed commit's Actions result back as a bounded envelope and leaves `ORDER` unchanged.
-- `references/` supplies greenfield, brownfield and CI read-back rules; `assets/` supplies templates that `apply` adapts to the target repo.
+- `scripts/audit.py` derives each capability's level from file and task evidence and reports git facts, without executing project code. `scripts/validate.py` parses only changed or untracked files and checks for committed secrets, and judges the credential inventory whole-tree because an inventory is either complete or it is not. `scripts/ci_read.py` is read-only too, but sits outside the stage graph: it reads one pushed commit's Actions result back as a bounded envelope and leaves `ORDER` unchanged.
+- `references/` supplies greenfield, brownfield, credential and CI read-back rules; `assets/` supplies templates that `apply` adapts to the target repo.
 
 ## Invariants
 

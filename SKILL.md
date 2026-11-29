@@ -28,3 +28,4 @@ Each stage is that question narrowed, and its prompt carries its own form.
 - The user decides. No file is written before the user approves specific items in `assess`; a declined item stays declined until the user reopens it.
 - Stay inside the sandbox. Never run repository scripts, tasks, hooks or installers you have not read; never provision paid infrastructure, deploy, touch production, rotate secrets or destroy resources. Release and deploy tasks are reported, never run.
 - Read a pushed commit's CI back with `scripts/ci_read.py` before believing a change landed. A red run gets one bounded repair round, and its `correction.route` decides repair versus escalate.
+- A credential is named, owned, scoped and dated in `.agents/credentials.yaml` before it is used, and its value never leaves the environment it was set in. Read with it; never rotate, provision or store one.

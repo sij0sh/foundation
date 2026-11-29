@@ -58,6 +58,23 @@ def artifact(root, **body):
     return path
 
 
+def inventory(root, text):
+    """A credential inventory written verbatim, so each test states the shape it is judging."""
+    path = root / '.agents' / 'credentials.yaml'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding='utf-8')
+    return path
+
+
+GOOD_ENTRY = '''TOKEN:
+  purpose: read runs
+  owner: operator
+  storage: env
+  scopes: actions:read
+  verify: mise run ci-read
+'''
+
+
 class ValidateTests(unittest.TestCase):
     def test_clean_repo_passes(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -201,6 +218,120 @@ class ValidateTests(unittest.TestCase):
 
             self.assertEqual(result.returncode, 1)
             self.assertIn('guard artifact is consistent', json.loads(result.stdout)['failed'])
+
+    def credential_check(self, root):
+        checks = {one['name']: one for one in json.loads(run_validate(root).stdout)['checks']}
+        return checks['credential inventory is complete']
+
+    def test_no_inventory_is_skipped_not_failed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            init_repo(root)
+
+            result = run_validate(root)
+
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertEqual(self.credential_check(root)['status'], 'skipped')
+
+    def test_a_complete_inventory_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            init_repo(root)
+            inventory(root, GOOD_ENTRY)
+            (root / '.env.example').write_text('TOKEN=<your-token>\n', encoding='utf-8')
+
+            result = run_validate(root)
+
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertEqual(self.credential_check(root)['status'], 'pass')
+
+    def test_a_missing_owner_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            init_repo(root)
+            inventory(root, 'TOKEN:\n  purpose: x\n  storage: env\n  scopes: none\n  verify: y\n')
+
+            result = run_validate(root)
+
+            self.assertEqual(result.returncode, 1)
+            self.assertIn('TOKEN is missing owner', self.credential_check(root)['detail'])
+
+    def test_a_field_that_could_hold_a_value_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            init_repo(root)
+            inventory(root, GOOD_ENTRY + '  value: tooken\n')
+
+            result = run_validate(root)
+
+            self.assertEqual(result.returncode, 1)
+            self.assertIn('carry no meaning', self.credential_check(root)['detail'])
+
+    def test_an_expired_credential_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            init_repo(root)
+            inventory(root, GOOD_ENTRY + '  expires_at: 2000-01-01\n')
+
+            result = run_validate(root)
+
+            self.assertEqual(result.returncode, 1)
+            self.assertIn('TOKEN expired on 2000-01-01', self.credential_check(root)['detail'])
+
+    def test_a_future_expiry_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            init_repo(root)
+            inventory(root, GOOD_ENTRY + '  expires_at: 2999-01-01\n')
+
+            self.assertEqual(self.credential_check(root)['status'], 'pass')
+
+    def test_a_documented_variable_missing_from_the_inventory_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            init_repo(root)
+            inventory(root, GOOD_ENTRY)
+            (root / '.env.example').write_text('TOKEN=<your-token>\nOTHER=<your-other>\n', encoding='utf-8')
+
+            result = run_validate(root)
+
+            self.assertEqual(result.returncode, 1)
+            self.assertIn('OTHER', self.credential_check(root)['detail'])
+
+    def test_a_bad_cadence_and_storage_are_reported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            init_repo(root)
+            inventory(root, GOOD_ENTRY.replace('storage: env', 'storage: laptop')
+                      .replace('verify: mise run ci-read', 'verify: mise run ci-read\n  rotation: often'))
+
+            detail = self.credential_check(root)['detail']
+
+            self.assertIn('stores in laptop', detail)
+            self.assertIn('rotation often is not a cadence', detail)
+
+    def test_an_inventory_that_names_nothing_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            init_repo(root)
+            inventory(root, '# nothing yet\n')
+
+            self.assertEqual(self.credential_check(root)['detail'], 'inventory lists no credentials')
+
+    def test_the_shipped_template_fails_until_it_is_answered(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            init_repo(root)
+            template = ROOT / 'assets' / 'credentials.example.yaml'
+            inventory(root, template.read_text(encoding='utf-8'))
+
+            result = run_validate(root)
+
+            self.assertEqual(result.returncode, 1)
+            self.assertIn('is still a placeholder', self.credential_check(root)['detail'])
+
+    def test_this_repos_own_inventory_passes(self):
+        self.assertEqual(self.credential_check(ROOT)['status'], 'pass')
 
 
 if __name__ == '__main__':
