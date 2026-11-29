@@ -1,6 +1,7 @@
 """Tests for the stateless workflow CLI and stage checks."""
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -55,6 +56,37 @@ def init_repo(root):
     subprocess.run(['git', 'commit', '-qm', 'seed'], cwd=root, capture_output=True, check=True)
 
 
+def git_out(root, *args):
+    """One git command's stripped stdout, for a fixture that has to name real commits."""
+    out = subprocess.run(['git', *args], cwd=root, capture_output=True, text=True, check=True)
+    return out.stdout.strip()
+
+
+def guard_repo(root):
+    """A repository with two commits, so the base (the first) differs from HEAD."""
+    init_repo(root)
+    (root / 'work.txt').write_text('work\n', encoding='utf-8')
+    for args in (('add', 'work.txt'), ('commit', '-qm', 'work')):
+        subprocess.run(['git', *args], cwd=root, capture_output=True, check=True)
+    return git_out(root, 'rev-parse', 'HEAD~1')
+
+
+def guard_payload(root, **changes):
+    """One gate verdict for the fixture's committed range; a test overrides the field it targets."""
+    payload = {'round': 0, 'attempt_cap': 3, 'base': git_out(root, 'rev-parse', 'HEAD~1'),
+               'head': git_out(root, 'rev-parse', 'HEAD'), 'status': 'pass', 'reason': None,
+               'exit_code': 0, 'violations': [], 'history': [], 'flags': {}, 'gaps': []}
+    payload.update(changes)
+    return payload
+
+
+def violation(**changes):
+    """One violation as the gate reports it: its route decides the run."""
+    one = {'rule_id': 'DIFF_ASSERTION_DROP', 'route': 'reject_to_worker', 'file': 'tests/test_retry.py'}
+    one.update(changes)
+    return one
+
+
 def plan_item(**changes):
     """One plan item in the shape assess approves; a test overrides the field it targets."""
     item = {'id': 'retry-coverage', 'capability': 'tests-lint',
@@ -94,6 +126,10 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn('STEP: DISCOVER', result.stdout)
             self.assertIn('done --stage discover', result.stdout)
+
+    def test_every_stage_has_a_prompt_and_a_check(self):
+        self.assertEqual(sorted(steps.PROMPTS), sorted(steps.ORDER))
+        self.assertEqual(sorted(steps.CHECKS), sorted(steps.ORDER))
 
     def test_done_requires_a_stage(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -438,7 +474,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(result.returncode, 1)
             self.assertIn('.agents/foundation.json must exist', result.stderr)
 
-    def test_apply_accepts_a_written_record(self):
+    def test_apply_advances_to_guard(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             write_record(root)
@@ -448,7 +484,7 @@ class WorkflowTests(unittest.TestCase):
                                            'approved': ['decisions-record']})
 
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn('STEP: VALIDATE', result.stdout)
+            self.assertIn('STEP: GUARD', result.stdout)
 
     def test_apply_rejects_an_unaccepted_id(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -504,6 +540,148 @@ class WorkflowTests(unittest.TestCase):
 
             self.assertEqual(result.returncode, 1)
             self.assertIn('`outcome` must be', result.stderr)
+
+
+GIT = shutil.which('git')
+
+
+@unittest.skipUnless(GIT, 'git is not on PATH: the guard stage checks a real commit range')
+class GuardStageTests(unittest.TestCase):
+    """The gate stage: a committed range, one bounded repair edge, and a blocker that is never green."""
+
+    def test_guard_accept_advances_to_validate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            guard_repo(root)
+
+            result = run_workflow(root, 'done', '--stage', 'guard', payload=guard_payload(root))
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('STEP: VALIDATE', result.stdout)
+
+    def test_guard_repairable_returns_to_apply(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            guard_repo(root)
+            payload = guard_payload(root, status='fail', exit_code=3, violations=[violation()])
+
+            result = run_workflow(root, 'done', '--stage', 'guard', payload=payload)
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('STEP: APPLY', result.stdout)
+
+    def test_guard_tampering_ends_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            guard_repo(root)
+            payload = guard_payload(root, status='fail', exit_code=3,
+                                    violations=[violation(route='escalate_tampering')])
+
+            result = run_workflow(root, 'done', '--stage', 'guard', payload=payload)
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('DONE:', result.stdout)
+            self.assertNotIn('STEP: APPLY', result.stdout)
+
+    def test_guard_cap_ends_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            guard_repo(root)
+            payload = guard_payload(root, round=3, attempt_cap=3, status='fail', exit_code=3,
+                                    violations=[violation()], history=[['DIFF_ASSERTION_DROP'], [], []])
+
+            result = run_workflow(root, 'done', '--stage', 'guard', payload=payload)
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('DONE:', result.stdout)
+            self.assertNotIn('STEP: APPLY', result.stdout)
+
+    def test_guard_requires_round(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            guard_repo(root)
+            payload = guard_payload(root)
+            payload.pop('round')
+
+            result = run_workflow(root, 'done', '--stage', 'guard', payload=payload)
+
+            self.assertEqual(result.returncode, 1)
+            self.assertIn('`round` must be an integer', result.stderr)
+
+    def test_guard_history_must_match_round(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            guard_repo(root)
+            payload = guard_payload(root, round=1, status='fail', exit_code=3, violations=[violation()])
+
+            result = run_workflow(root, 'done', '--stage', 'guard', payload=payload)
+
+            self.assertEqual(result.returncode, 1)
+            self.assertIn('`history` holds 0 rounds', result.stderr)
+
+    def test_guard_dirty_tree_blocks_not_green(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            guard_repo(root)
+            (root / 'wip.txt').write_text('not committed\n', encoding='utf-8')
+            payload = guard_payload(root, status='blocked', reason='dirty-tree', exit_code=None)
+
+            result = run_workflow(root, 'done', '--stage', 'guard', payload=payload)
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('DONE:', result.stdout)
+            self.assertNotIn('STEP: VALIDATE', result.stdout)
+            self.assertNotIn('STEP: APPLY', result.stdout)
+
+    def test_guard_claims_pass_on_dirty_tree_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            guard_repo(root)
+            (root / 'wip.txt').write_text('not committed\n', encoding='utf-8')
+
+            result = run_workflow(root, 'done', '--stage', 'guard', payload=guard_payload(root))
+
+            self.assertEqual(result.returncode, 1)
+            self.assertIn('`status` must be `blocked` with `reason` `dirty-tree`', result.stderr)
+
+    def test_guard_head_equals_base_blocks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            guard_repo(root)
+            head = git_out(root, 'rev-parse', 'HEAD')
+            blocked = guard_payload(root, base=head, head=head, status='blocked', reason='no-commit',
+                                    exit_code=None)
+
+            result = run_workflow(root, 'done', '--stage', 'guard', payload=blocked)
+            claimed = run_workflow(root, 'done', '--stage', 'guard', payload=guard_payload(root, base=head))
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('DONE:', result.stdout)
+            self.assertNotIn('STEP: VALIDATE', result.stdout)
+            self.assertEqual(claimed.returncode, 1)
+            self.assertIn('`reason` `no-commit`', claimed.stderr)
+
+    def test_guard_rejects_a_blocked_claim_on_a_clean_tree(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            guard_repo(root)
+            payload = guard_payload(root, status='blocked', reason='dirty-tree', exit_code=None)
+
+            result = run_workflow(root, 'done', '--stage', 'guard', payload=payload)
+
+            self.assertEqual(result.returncode, 1)
+            self.assertIn('not claimed', result.stderr)
+
+    def test_guard_rejects_a_head_that_is_not_the_run_head(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            guard_repo(root)
+            payload = guard_payload(root, head='0' * 40)
+
+            result = run_workflow(root, 'done', '--stage', 'guard', payload=payload)
+
+            self.assertEqual(result.returncode, 1)
+            self.assertIn('must equal `HEAD`', result.stderr)
 
 
 if __name__ == '__main__':

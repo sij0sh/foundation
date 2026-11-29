@@ -22,6 +22,7 @@ Run each printed stage as its own execution, then pipe the JSON payload into `do
 | `interview` | Ask only the decisions the repo and record cannot answer. |
 | `assess` | Confirm or lower each capability's derived level, then propose fixes and ask what to apply. |
 | `apply` | Implement only the approved items and write the decisions record. |
+| `guard` | Ask the guardrail gate about the committed range; a repairable failure gets one bounded round back in `apply`. |
 | `validate` | Run the approved checks and report what changed and what remains. |
 
 `interview` and `assess` talk to the user; run them in the main agent context. `scripts/audit.py` and `scripts/validate.py` are read-only and never execute project code.

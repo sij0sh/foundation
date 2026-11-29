@@ -1,4 +1,4 @@
-"""foundation stages: discover -> interview -> assess -> [apply -> validate].
+"""foundation stages: discover -> interview -> assess -> [apply -> guard -> validate].
 
 Stateless: nothing saved; `done --stage S` names the finished stage and the orchestrator carries results.
 Every check receives the run's root and reads that tree, whatever the working directory.
@@ -12,7 +12,10 @@ from pathlib import Path
 from .registry import LADDER, MARKERS, REGISTRY
 
 MODE = 'stateless'
-ORDER = ['discover', 'interview', 'assess', 'apply', 'validate']
+ORDER = ['discover', 'interview', 'assess', 'apply', 'guard', 'validate']
+# The linear edges come from ORDER alone, so a stage added later cannot drift out of the graph: only the
+# two stages whose edge depends on the payload (assess, guard) are routed by name in `advance`.
+NEXT = {stage: (ORDER[index + 1] if index + 1 < len(ORDER) else None) for index, stage in enumerate(ORDER)}
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 DECISIONS = '.agents/foundation.json'
@@ -59,6 +62,17 @@ PROMPTS = {
         '`deferred` and `updated`, and a `levels` entry for each capability you established, merging any existing '
         'record. If the record is the only approved item, write only the record. Send `{"changed": ["path", ...], '
         '"approved": ["<id>", ...]}` with the ids you wrote.'
+    ),
+    'guard': (
+        'Run the guardrail gate over the committed range `base..head` and read its JSON verdict: it diffs commits, '
+        'so an uncommitted edit is invisible to it and the tree must be clean before it runs. Report `status`, '
+        '`reason`, `exit_code`, each violation with its `route` and `file`, and the `gaps`. A `reject_to_worker` '
+        'violation is one repair round back in `apply` while `round` is below `attempt_cap`; an `escalate_tampering` '
+        'route ends the run where it stands, because a repair must never disarm the check that caught it. Send '
+        '{\"round\": 0, \"attempt_cap\": 3, \"base\": \"<sha>\", \"head\": \"<sha>\", \"status\": '
+        '\"pass|fail|unavailable|error|blocked\", \"reason\": null, \"exit_code\": 0, \"violations\": [{\"rule_id\": '
+        '\"...\", \"route\": \"...\", \"file\": \"...\"}], \"history\": [[\"<rule_id>\", ...]], \"flags\": {}, '
+        '\"gaps\": []} with the round you are reporting.'
     ),
     'validate': (
         'Run `scripts/validate.py --root .`, only the commands the user approved in assess, and review `git diff`. '
@@ -371,6 +385,139 @@ def check_apply(state, payload, root):
         raise ValueError(f'`changed` paths outside the project root: {", ".join(map(str, outside))}.')
 
 
+GUARD_STATUSES = ('pass', 'fail', 'unavailable', 'error', 'blocked')
+GUARD_EXIT_CODES = (0, 2, 3, None)
+GUARD_ROUTES = ('reject_to_worker', 'prune_or_migrate', 'escalate_tampering', 'review_mutants')
+# Routes that end the run however many rounds are left: a decision the user owns, or a repair that must
+# not disarm the check that caught the failure.
+ESCALATE_ROUTES = ('prune_or_migrate', 'review_mutants')
+# The two blockers `guard` computes itself: a dirty range may claim nothing else, and a verified clean
+# range may not claim either of them.
+BLOCKED_BY = ('dirty-tree', 'no-commit')
+# Guard edges: an accepted range moves on, one repairable violation buys a repair round, and every other
+# verdict ends the run.
+GUARD_EDGES = {'accept': 'validate', 'repair': 'apply'}
+GUARD_CAP = 3
+GIT_STATUS = ['git', 'status', '--porcelain']
+GIT_HEAD = ['git', 'rev-parse', 'HEAD']
+GIT_TIMEOUT = 10
+HEX_CHARS = set('0123456789abcdef')
+
+
+def _git(root, argv):
+    """One git argv's stdout, or None when git is missing, non-zero or the tree is not a repository."""
+    try:
+        out = subprocess.run(argv, cwd=str(root), capture_output=True, text=True, timeout=GIT_TIMEOUT)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out.stdout if out.returncode == 0 else None
+
+
+def _hex(value):
+    return _text(value) and set(value.lower()) <= HEX_CHARS
+
+
+def _blocked_by(root, payload, head):
+    """Why the gate cannot run here, computed from git and never read from the payload."""
+    if head is None or str(payload.get('base') or '').lower() == head.lower():
+        return 'no-commit'
+    porcelain = _git(root, GIT_STATUS)
+    return None if porcelain is not None and not porcelain.strip() else 'dirty-tree'
+
+
+def _guard_edge(payload):
+    """The guard stage's edge, read from the verdict: accept, one repair round, or end the run."""
+    routes = {one['route'] for one in payload.get('violations') or []}
+    rounds = payload.get('round')
+    cap = payload.get('attempt_cap', GUARD_CAP)
+    if 'escalate_tampering' in routes or routes.intersection(ESCALATE_ROUTES):
+        return None
+    if 'reject_to_worker' in routes:
+        return GUARD_EDGES['repair'] if isinstance(rounds, int) and rounds < cap else None
+    return GUARD_EDGES['accept'] if payload.get('status') == 'pass' else None
+
+
+def _verdict(payload):
+    """The verdict's shape and its own arithmetic: a payload that contradicts itself is an error."""
+    _enum(payload, 'status', GUARD_STATUSES)
+    status = payload['status']
+    exit_code = payload.get('exit_code')
+    if isinstance(exit_code, bool) or exit_code not in GUARD_EXIT_CODES:
+        raise ValueError('`exit_code` must be 0, 2, 3 or null.')
+    reason = payload.get('reason')
+    if reason is not None and not isinstance(reason, str):
+        raise ValueError('`reason` must be a string or null.')
+    violations = payload.get('violations')
+    if not isinstance(violations, list):
+        raise ValueError('`violations` must be a list of objects.')
+    for one in violations:
+        if not isinstance(one, dict):
+            raise ValueError('`violations` entries must be objects.')
+        missing = [key for key in ('rule_id', 'route', 'file') if not _text(one.get(key))]
+        if missing:
+            raise ValueError(f'`violations` entry is missing: {", ".join(missing)}.')
+        if one['route'] not in GUARD_ROUTES:
+            raise ValueError(f'`route` must be one of: {", ".join(GUARD_ROUTES)}.')
+    history = payload.get('history')
+    if not isinstance(history, list) or not all(
+            isinstance(entry, list) and all(_text(rule) for rule in entry) for entry in history):
+        raise ValueError('`history` must be a list of rounds, each a list of rule ids.')
+    if not isinstance(payload.get('flags'), dict):
+        raise ValueError('`flags` must be an object.')
+    gaps = payload.get('gaps')
+    if not isinstance(gaps, list) or not all(isinstance(gap, str) for gap in gaps):
+        raise ValueError('`gaps` must be a list of strings.')
+    rounds = payload.get('round')
+    if not isinstance(rounds, int) or isinstance(rounds, bool) or rounds < 0:
+        raise ValueError('`round` must be an integer, 0 or more.')
+    cap = payload.get('attempt_cap', GUARD_CAP)
+    if not isinstance(cap, int) or isinstance(cap, bool) or not 1 <= cap <= 5:
+        raise ValueError('`attempt_cap` must be an integer from 1 to 5.')
+    if rounds > cap:
+        raise ValueError(f'`round` is {rounds}, beyond `attempt_cap` {cap}.')
+    if len(history) != rounds:
+        raise ValueError(f'`history` holds {len(history)} rounds; `round` is {rounds}.')
+    if exit_code == 0 and (status != 'pass' or violations):
+        raise ValueError('`exit_code` 0 means `status` `pass` and no `violations`.')
+    if exit_code == 3 and not violations:
+        raise ValueError('`exit_code` 3 means at least one violation.')
+    if status == 'blocked' and not _text(reason):
+        raise ValueError('`status` `blocked` needs a `reason`.')
+
+
+def check_guard(state, payload, root):
+    """Verify the run's precondition, then read the gate verdict the stage was handed.
+
+    This check never runs the gate: it proves the range a gate would read exists -- a clean tree at a
+    `HEAD` that differs from `base` -- and then reads a verdict that agrees with itself. The precondition
+    is computed, not trusted: a dirty tree or an empty range accepts only `blocked`, and a claimed `pass`
+    exits 1 rather than going green on a range nothing compared. A reported blocker ends the run; any
+    other verdict is routed by `_guard_edge`.
+    """
+    head = _git(root, GIT_HEAD)
+    head = head.strip() if head else None
+    blocked, claimed = _blocked_by(root, payload, head), payload.get('reason')
+    if blocked:
+        if payload.get('status') != 'blocked' or claimed != blocked:
+            raise ValueError(f'`status` must be `blocked` with `reason` `{blocked}`: the gate diffs a '
+                             'committed range, so the tree must be clean and `base` behind `head`.')
+        return None
+    if payload.get('status') == 'blocked' and claimed in BLOCKED_BY:
+        raise ValueError(f'`reason` is {claimed!r} but the tree is clean and `base` is behind `head`; '
+                         'a precondition is computed here, not claimed.')
+    base, given = payload.get('base'), payload.get('head')
+    if not _hex(base):
+        raise ValueError('`base` must be a hex commit hash: the range the gate diffed.')
+    if not _hex(given):
+        raise ValueError('`head` must be a hex commit hash: the commit the gate diffed.')
+    if base.lower() == given.lower():
+        raise ValueError('`base` and `head` must differ: an empty range proves nothing.')
+    if given.lower() != head.lower():
+        raise ValueError(f'`head` must equal `HEAD` ({head}), not {given}.')
+    _verdict(payload)
+    return _guard_edge(payload)
+
+
 def check_validate(state, payload, root):
     for key in ('changed', 'passed', 'remaining'):
         if not isinstance(payload.get(key), list):
@@ -385,14 +532,18 @@ def check_validate(state, payload, root):
 
 
 CHECKS = {'discover': check_discover, 'interview': check_interview, 'assess': check_assess,
-          'apply': check_apply, 'validate': check_validate}
+          'apply': check_apply, 'guard': check_guard, 'validate': check_validate}
 
 
 def advance(state, payload):
-    """Return the next stage, or None to finish. Assess ends the run unless the user approved items."""
+    """Return the next stage, or None to finish.
+
+    Every stage follows `NEXT`; only assess and guard read the payload, because only their edge depends on
+    it: assess ends the run unless the user approved items, and guard accepts, repairs once or ends the run.
+    """
     phase = state['phase']
     if phase == 'assess':
         return 'apply' if payload['approved'] else None
-    if phase == 'validate':
-        return None
-    return ORDER[ORDER.index(phase) + 1]
+    if phase == 'guard':
+        return _guard_edge(payload)
+    return NEXT[phase]
